@@ -50,7 +50,7 @@ Automated checks cover resource decoding, gameplay state, deterministic campaign
 
 ## Inspiration
 
-The name Strahd Revisited is a deliberate nod to [Underworld Revisited](https://github.com/PQMarine/UnderworldRevisited) by PQMarine, a project that inspired this effort to bring another pioneering first-person CRPG to modern systems while respecting its original gameplay.
+The name Strahd Revisited is a deliberate nod to [Underworld Revisited](https://github.com/PQMarine/UnderworldRevisited) by @PQMarine, a project that inspired this effort to bring another pioneering first-person CRPG to modern systems while respecting its original gameplay.
 
 MistEngine is a separate C99/SDL3 implementation, not a fork of Underworld Revisited.
 
