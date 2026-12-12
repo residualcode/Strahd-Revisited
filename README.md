@@ -1,8 +1,43 @@
-# Strahd Revisited (MistEngine)
+<p align="center">
+  <img src="docs/images/mistengine.png" width="300" alt="MistEngine emblem: bats crossing a golden moon above misty pine trees">
+</p>
 
-Explore the opening of *Ravenloft: Strahd's Possession* in a native engine for Apple Silicon macOS and Windows x64. This unofficial compatibility project has no affiliation with the original developers, publisher or rights holders.
+<h1 align="center">Strahd Revisited · MistEngine</h1>
 
-**v0.1.0-alpha · RC4 · partial campaign.** You need an installed copy of the supported DOS game and its original media. This source distribution includes no game files. The engine reads the game's data and compatibility tables at runtime. It does not execute the DOS program.
+<p align="center"><em>The mists return.</em></p>
+
+<p align="center">
+  <a href="https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.1.0-alpha">v0.1.0-alpha</a> ·
+  <a href="native/BUILDING.md">Build &amp; play</a> ·
+  <a href="COMPATIBILITY.md">Compatibility</a> ·
+  <a href="LICENSE">MIT license</a>
+</p>
+
+---
+
+MistEngine is an unofficial native C/SDL3 engine for *Ravenloft: Strahd's Possession* (1994). Explore the opening adventure with original game resources, Classic controls or modern movement and mouselook.
+
+> **Early, source-only alpha.** The opening, Svalich Woods and early Barovia are the current tested route. The complete campaign is not yet playable. You must supply a supported DOS installation and original media; no original game files or Roland ROMs are included. MistEngine reads game data and compatibility tables at runtime and does not execute the DOS program.
+
+## At a glance
+
+| Feature | What to expect |
+| --- | --- |
+| Classic | Original-style 4:3 presentation, clickable HUD and dialogue artwork |
+| Enhanced | Widescreen layout, modern movement and free mouselook |
+| Adventure | Character creation, cinematics, combat, inventory, spellcasting and native saves; partial campaign |
+| Audio | Built-in AdLib; optional Roland MT-32/CM-32L through Munt |
+| Interface | First-run setup, pause menu, options and persistent preferences |
+| Developer tools | Isolated test saves, enemy-strike protection and placement diagnostics |
+
+## Platform status
+
+| Platform | Status in this alpha |
+| --- | --- |
+| Apple Silicon macOS | Clean source build, automated testing and local playtesting |
+| Windows x64 | Cross-compilation passed; final native build and distribution acceptance pending |
+
+See the [release notes](RELEASE-NOTES.md) and [known limitations](COMPATIBILITY.md) for details. The project is independent and is not affiliated with the original developers, publisher or rights holders.
 
 ## Start here
 
