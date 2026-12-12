@@ -30,6 +30,19 @@ MistEngine is an unofficial native C/SDL3 engine for *Ravenloft: Strahd's Posses
 | Interface | First-run setup, pause menu, options and persistent preferences |
 | Developer tools | Isolated test saves, enemy-strike protection and placement diagnostics |
 
+## Screenshots
+
+From the first Vistani card deal to the streets of Barovia in *Ravenloft: Strahd’s Possession*. Select any image to open the full 1920 × 1200 capture.
+
+| | |
+|:---:|:---:|
+| [![Create Characters is highlighted beneath the Ravenloft logo in the moonlight.](docs/images/screenshots/title.png)](docs/images/screenshots/title.png)<br>**Title screen** | [![A Vistani fortune teller lays a second card on the table.](docs/images/screenshots/vistani-cards.png)](docs/images/screenshots/vistani-cards.png)<br>**Vistani cards** |
+| [![Autumn trees fill the view above the original movement arrows and party portraits.](docs/images/screenshots/classic.png)](docs/images/screenshots/classic.png)<br>**Classic gameplay** | [![A seated skeleton beside a table at camp, with party health and keyboard controls below.](docs/images/screenshots/enhanced.png)](docs/images/screenshots/enhanced.png)<br>**Enhanced gameplay** |
+| [![A Vistani traveller gives directions to Barovia beside a portrait and a choice of reply.](docs/images/screenshots/dialogue.png)](docs/images/screenshots/dialogue.png)<br>**Restored dialogue** | [![A villager in blue stands on a street beneath the mountains.](docs/images/screenshots/barovia.png)](docs/images/screenshots/barovia.png)<br>**Exploring Barovia** |
+| [![The game directory prompt, experience profiles and music choices in MistEngine.](docs/images/screenshots/setup.png)](docs/images/screenshots/setup.png)<br>**First-run setup** | [![Music and effects levels with the Enhanced experience selected.](docs/images/screenshots/options.png)](docs/images/screenshots/options.png)<br>**Adventure options** |
+
+*Captured with MistEngine v0.1.0-alpha (RC4) using a separately installed copy of the game. Original game artwork belongs to its respective owners.*
+
 ## Platform status
 
 | Platform | Status in this alpha |
