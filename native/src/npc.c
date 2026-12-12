@@ -1,0 +1,205 @@
+#include "npc.h"
+
+#include <math.h>
+#include <stdlib.h>
+
+#define PI 3.14159265358979323846
+
+static unsigned word(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
+
+NpcDefinition npc_definition(const uint8_t *row, unsigned type) {
+    NpcDefinition def = {0};
+    if (!row) return def;
+    def.radius = word(row + 0x16);
+    def.directions = row[0x18];
+    def.walk_frames = row[0x19];
+    def.attack_frames = row[0x1a];
+    def.hit_frames = row[0x1c];
+    def.hit_dice = row[0x1d];
+    def.delay = word(row + 0x25);
+    for (unsigned gait = 0; gait < 4; ++gait) def.step[gait] = word(row + 0x29 + gait*2);
+    def.initial_flags = row[0x38];
+    def.movement_flags = row[0x39];
+    /* Ordinary melee class. Special AI, scripted actors and wanderers keep their placements. */
+    def.supported = type < 0x22 && (row[0x38] & 0x30)
+        && !(row[0x38] & 0x40) && def.hit_dice && row[0x1e] && row[0x1f]
+        && def.directions == 8 && def.walk_frames > 0 && def.walk_frames <= 4
+        && def.attack_frames == 3 && def.hit_frames == 1
+        && type != 8 && type != 0xf && type != 0x12 && type != 0x21;
+    return def;
+}
+
+NpcActor npc_actor_for_placement(const GameData *game, const GdPlacement *record, unsigned ordinal) {
+    NpcActor actor = {
+        .def = npc_definition(campaign_npc(game, record->type_id), record->type_id),
+        .record_offset = record->record_offset,
+        .x_fixed = record->x_fixed, .y_fixed = record->y_fixed,
+        .heading = record->raw[10] & 7
+    };
+    actor.awake = (actor.def.initial_flags & 0x10) != 0;
+    /* C+0x2b8a0 seeds frame selection with the original placement ordinal. */
+    uint32_t draw_seed = UINT32_C(0x41c64e6d)*ordinal + 12345u;
+    actor.alternate_hit = (draw_seed & (UINT32_C(1) << 30)) != 0;
+    if (!record->in_bounds) actor.def.supported = false;
+    if (!actor.def.supported) actor.disposition = NPC_NONCOMBATANT;
+    return actor;
+}
+
+bool npc_enter(NpcWorld *world, GameData *game, GdMap *map, Campaign *campaign, unsigned level) {
+    if (!world->areas) {
+        world->areas = calloc(game->levels.count, sizeof(*world->areas));
+        if (!world->areas) return false;
+        world->count = game->levels.count;
+    }
+    if (level >= world->count) return false;
+    NpcArea *area = &world->areas[level];
+    unsigned count = 0;
+    while (count < map->placement_count && map->placements[count].kind == GD_PLACEMENT_NPC) ++count;
+    if (area->initialized) {
+        if (count != area->count) return false;
+        for (unsigned i = 0; i < count; ++i)
+            if (area->actors[i].record_offset != map->placements[i].record_offset) return false;
+        return true;
+    }
+    area->actors = count ? calloc(count, sizeof(*area->actors)) : NULL;
+    if (count && !area->actors) return false;
+    area->count = count;
+    area->entry_hour = campaign->hour;
+    for (unsigned i = 0; i < count; ++i) {
+        NpcActor *actor = &area->actors[i];
+        *actor = npc_actor_for_placement(game, &map->placements[i], i);
+        if (!actor->def.supported) continue;
+        actor->hp = campaign_roll(campaign, actor->def.hit_dice, 8, 0, 0);
+    }
+    area->initialized = true;
+    return true;
+}
+
+void npc_world_free(NpcWorld *world) {
+    for (unsigned i = 0; i < world->count; ++i) free(world->areas[i].actors);
+    free(world->areas);
+    *world = (NpcWorld){0};
+}
+
+bool npc_present(const NpcActor *actor, unsigned level, unsigned type, unsigned hour) {
+    if (!actor->def.supported || actor->hp <= 0 || actor->disposition == NPC_RELEASED) return false;
+    /* CODE.2+0x17b64 gates skeletal bats on the two road maps. */
+    return type != 6 || (level != 25 && level != 26) || hour <= 4 || hour >= 21;
+}
+
+void npc_update_awareness(NpcActor *actor, int dx, int dy) {
+    if (dx >= -10 && dx <= 10 && dy >= -10 && dy <= 10) actor->awake = true;
+    if (dx <= -13 || dx >= 13 || dy <= -13 || dy >= 13) actor->awake = false;
+}
+
+unsigned npc_heading(int dx, int dy, unsigned fallback) {
+    if (!dx && !dy) return fallback;
+    return (unsigned)lround(atan2(dx, dy)*4/PI) & 7u;
+}
+
+bool npc_step_assassin(NpcActor *actor, uint32_t party_x, uint32_t party_y) {
+    if (actor->wait) { --actor->wait; return false; }
+    if (actor->phase == NPC_WINDUP) {
+        actor->phase = NPC_COMMITTED;
+        actor->wait = actor->def.delay;
+        return abs((int)party_x-(int)actor->x_fixed) <= 0x15000
+            && abs((int)party_y-(int)actor->y_fixed) <= 0x15000;
+    }
+    if (actor->phase == NPC_COMMITTED) {
+        actor->phase = NPC_IDLE;
+        actor->wait = NPC_RECOVERY_TICKS;
+        return false;
+    }
+
+    actor->phase = NPC_IDLE;
+    unsigned x = actor->x_fixed >> 16, y = actor->y_fixed >> 16;
+    int dx = (int)(party_x >> 16)-(int)x, dy = (int)(party_y >> 16)-(int)y;
+    /* The first-rank selector at C+0x1af90 retains heading for axial alignment. */
+    unsigned heading = actor->heading;
+    if (dx && dy) heading = abs(dx) >= abs(dy) ? (dx > 0 ? 2 : 6) : (dy > 0 ? 0 : 4);
+    npc_update_awareness(actor, dx, dy);
+    bool advance = abs(dx) < 13 && abs(dy) < 13;
+    bool at_end = x == 24 && y == 7;
+    bool windup = abs(dx) <= 1 && abs(dy) <= 1 && actor->heading == heading;
+    if (!windup) {
+        /* At the endpoint C+0x1ba43 turns before the ordinary readiness check. */
+        if (at_end) actor->heading = heading;
+        if (actor->heading != heading) actor->heading = heading;
+        else if (!advance) windup = true;
+        else if (!actor->awake) advance = false;
+    }
+    if (windup) {
+        actor->awake = true;
+        actor->phase = NPC_WINDUP;
+        actor->wait = actor->def.delay;
+    }
+    /* C+0x1bc3c bypasses collision, stride, and the ordinary gait update. */
+    if (advance && !at_end) actor->x_fixed += 0x10000;
+    return false;
+}
+
+unsigned npc_frame(const NpcActor *actor, unsigned sector) {
+    const NpcDefinition *def = &actor->def;
+    sector &= 7;
+    if (actor->phase == NPC_IDLE) return actor->gait*def->directions + sector;
+    unsigned base = def->directions*def->walk_frames;
+    if (actor->phase == NPC_HIT)
+        return base + def->attack_frames + (actor->alternate_hit ? def->attack_frames+1 : 0);
+    if (actor->phase == NPC_RECOVER) {
+        /* The committed pose lasts through the definition delay. The remaining
+           recovery retains the existing no-strike interval in a neutral pose. */
+        unsigned visible_ticks = def->delay < NPC_RECOVERY_TICKS ? def->delay+1 : NPC_RECOVERY_TICKS;
+        if (actor->wait <= NPC_RECOVERY_TICKS-visible_ticks)
+            return actor->gait*def->directions + sector;
+    }
+    if (actor->phase == NPC_RECOVER || actor->phase == NPC_COMMITTED)
+        base += def->attack_frames + def->hit_frames;
+    return base + sector % 5 % 3;
+}
+
+static unsigned viewing_sector(const GdPlacement *record, unsigned heading, double eye_x, double eye_y) {
+    double relative = atan2(eye_y-record->y_fixed/65536.0, eye_x-record->x_fixed/65536.0)
+                    - PI/2 + heading*PI/4;
+    return (unsigned)lround(relative*4/PI) & 7u;
+}
+
+void npc_project_pose(const NpcActor *actor, GdPlacement *record, double eye_x, double eye_y) {
+    record->frame_offset = (uint16_t)npc_frame(actor, viewing_sector(record, actor->heading, eye_x, eye_y));
+}
+
+void animation_advance(AnimationClock *clock, double seconds) {
+    if (!isfinite(seconds) || seconds <= 0) return;
+    /* A suspended app may resume after a long gap. Only active exploration advances poses. */
+    double elapsed = clock->remainder + fmin(seconds, 60.0);
+    unsigned whole = (unsigned)((elapsed + 1e-10)/NPC_TICK_SECONDS);
+    clock->ticks += whole;
+    clock->remainder = fmax(0, elapsed - whole*NPC_TICK_SECONDS);
+}
+
+void npc_project_idle(GameData *game, GdMap *map, uint64_t ticks, double eye_x, double eye_y) {
+    for (unsigned i = 0; i < map->placement_count && map->placements[i].kind == GD_PLACEMENT_NPC; ++i) {
+        GdPlacement *record = &map->placements[i];
+        const uint8_t *def = campaign_npc(game, record->type_id);
+        /* The original stationary branch uses a pose table in the movement field. */
+        if (!def || (def[0x38] & 0x7e) != 8 || !def[0x19] || def[0x19] > 8) continue;
+        unsigned directions = def[0x18];
+        if (directions != 1 && directions != 8) continue;
+        unsigned delay = word(def + 0x25) * ((def[0x35] & 0x80) ? 3u : 1u);
+        unsigned pose = ticks ? (unsigned)((1+(ticks-1)/(delay+1)) % def[0x19]) : 0;
+        unsigned sector = directions == 8 ? viewing_sector(record, record->raw[10] & 7u, eye_x, eye_y) : 0;
+        record->frame_offset = (uint16_t)(def[0x29+pose]*directions + sector);
+    }
+}
+
+void npc_project_to_map(const NpcArea *area, GdMap *map, unsigned level,
+                        double eye_x, double eye_y) {
+    for (unsigned i = 0; i < area->count; ++i) {
+        const NpcActor *actor = &area->actors[i];
+        if (!actor->def.supported) continue;
+        GdPlacement *record = &map->placements[i];
+        record->x_fixed = actor->x_fixed;
+        record->y_fixed = actor->y_fixed;
+        record->hidden = !npc_present(actor, level, record->type_id, area->entry_hour);
+        npc_project_pose(actor, record, eye_x, eye_y);
+    }
+}
