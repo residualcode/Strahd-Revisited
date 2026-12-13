@@ -16,6 +16,7 @@
 #include "classic_input.h"
 #include "setup.h"
 #include "ui_font.h"
+#include "branding.h"
 #include <SDL3/SDL.h>
 
 #include <math.h>
@@ -5799,6 +5800,7 @@ int main(int argc, char **argv) {
     if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); cleanup(&a); return 1; }
     SDL_Window *window = SDL_CreateWindow("Strahd Revisited", 1280, 800,
                                          SDL_WINDOW_RESIZABLE | (smoke ? SDL_WINDOW_HIDDEN : 0));
+    branding_window_icon(window);
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, "software") : NULL;
     SDL_Texture *screen = renderer ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
                                       SDL_TEXTUREACCESS_STREAMING, SCREEN_W, SCREEN_H) : NULL;

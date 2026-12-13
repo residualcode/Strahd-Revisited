@@ -1,5 +1,6 @@
 #include "intro.h"
 
+#include "branding.h"
 #include <SDL3/SDL.h>
 #include <stdlib.h>
 #include <string.h>
@@ -340,6 +341,7 @@ IntroExit intro_play(GameData *game, Audio *audio, bool offscreen) {
     }
     SDL_Window *window = SDL_CreateWindow("Strahd Revisited", 960, 720,
                                          SDL_WINDOW_RESIZABLE | (offscreen ? SDL_WINDOW_HIDDEN : 0));
+    branding_window_icon(window);
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, "software") : NULL;
     if (window && renderer && !offscreen) SDL_RaiseWindow(window);
     IntroExit result = play(game, audio, window, renderer, offscreen, false, false, 0);

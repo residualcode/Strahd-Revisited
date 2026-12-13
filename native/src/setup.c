@@ -3,8 +3,8 @@
 #include "menu.h"
 #include "roland.h"
 #include "ui_font.h"
+#include "branding.h"
 #include <SDL3/SDL.h>
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -46,6 +46,7 @@ typedef struct {
     SetupPreferences *prefs;
     GameData *game;
     SDL_Window *window;
+    SDL_Texture *illustration;
     const char *settings;
     Dialog *dialog;
     int focus, hover;
@@ -101,67 +102,19 @@ static void message_lines(SDL_Renderer *renderer, int x, int y, const char *valu
     }
 }
 
-static SDL_Color mix(SDL_Color from, SDL_Color to, float t) {
-    return (SDL_Color){from.r+(to.r-from.r)*t, from.g+(to.g-from.g)*t, from.b+(to.b-from.b)*t, 255};
-}
-
-/* Original artwork. Drawn with the same renderer as the form and available before loading DOS data. */
-static void landscape(SDL_Renderer *renderer) {
-    color(renderer, ink);
-    SDL_SetRenderClipRect(renderer,&(SDL_Rect){0,0,345,HEIGHT});
-    const SDL_Color sky = {23,17,34,255}, mist = {91,65,84,255}, ground = {13,11,19,255};
-    for (int y = 0; y < HEIGHT; ++y) {
-        float t = y < 410 ? y/410.f : fmaxf(0, 1-(y-410)/220.f);
-        line(renderer, 0, y, 345, y, mix(sky,mist,t));
+/* Leave the complete square visible at the original 320-pixel layout size. */
+static void landscape(SDL_Renderer *renderer, SDL_Texture *illustration) {
+    fill(renderer, 0, 0, 344, HEIGHT, (SDL_Color){23,17,30,255});
+    text(renderer, 35, 57, "MISTENGINE", 3, paper);
+    line(renderer, 35, 108, 308, 108, brass);
+    if (illustration) {
+        fill(renderer, 11, 219, 322, 322, brass);
+        SDL_RenderTexture(renderer, illustration, NULL, &(SDL_FRect){12,220,320,320});
     }
-    SDL_Color moon = {236,202,153,255};
-    for (int radius = 130; radius >= 63; radius -= 2) {
-        SDL_Color glow = mix((SDL_Color){53,38,57,255}, (SDL_Color){129,88,100,255}, (130-radius)/95.f);
-        for (int d = -radius; d <= radius; d += 2) {
-            int side = (int)sqrtf((float)(radius*radius-d*d));
-            line(renderer, 176-side, 265+d, 176+side, 265+d, glow);
-        }
-    }
-    for (int d = -58; d <= 58; ++d) {
-        int side = (int)sqrtf((float)(58*58-d*d));
-        line(renderer,176-side,265+d,176+side,265+d,mix(moon,mist,(d+58)/480.f));
-    }
-    for (int layer = 0; layer < 4; ++layer) {
-        SDL_Color rock = mix((SDL_Color){85,62,81,255},ground,layer*.30f);
-        for (int x = 0; x <= 345; ++x) {
-            float y = 377+layer*54+31*sinf((x+19*layer)/53.f)+13*cosf((x-17*layer)/23.f);
-            line(renderer,x,y,x,HEIGHT,rock);
-        }
-        for (int i = 0; i < 13; ++i) {
-            int x = (37*i+53*layer)%363-9;
-            int base = (int)(393+layer*54+31*sinf((x+19*layer)/53.f)+13*cosf((x-17*layer)/23.f));
-            int height = 28+(i*137+layer*41)%54+layer*12;
-            fill(renderer,x-1,base-height,3,height,rock);
-            for (int d = 0; d < height-3; ++d) {
-                int branch = d*(4+(i%3))/(15+(d%9));
-                line(renderer,x-branch,base-height+d,x+branch,base-height+d,rock);
-            }
-        }
-        int fog = 397 + layer*47;
-        for (int i = 0; i < 19; ++i) {
-            int x = (i*163+layer*97)%431-46;
-            SDL_Color shade = mix(rock,mist,.19f+(i%5)*.064f);
-            line(renderer,x,fog+(i*37)%57,x+21+(i*11)%105,fog+(i*37)%57,shade);
-        }
-    }
-    fill(renderer, 0, 629, 345, 131,ground);
-    fill(renderer, 35, 44, 44, 44,ink);
-    for (int d = -12; d <= 12; ++d) {
-        int w = 12-abs(d);
-        line(renderer,57-w,66+d,57+w,66+d,gold);
-    }
-    fill(renderer, 55, 60, 4, 12, ink);
-    text(renderer, 93, 59, "MISTENGINE", 2,paper);
-    line(renderer, 35, 626, 307, 626,brass);
-    text(renderer, 35, 648, "STRAHD", 3,paper);
-    text(renderer, 35, 685, "REVISITED", 3,gold);
-    SDL_SetRenderClipRect(renderer,NULL);
-    fill(renderer, 344, 0, 1, HEIGHT,brass);
+    line(renderer, 35, 626, 308, 626, brass);
+    text(renderer, 35, 648, "STRAHD", 3, paper);
+    text(renderer, 35, 685, "REVISITED", 3, gold);
+    fill(renderer, 344, 0, 1, HEIGHT, brass);
 }
 
 static bool enabled(const Setup *setup, int control) {
@@ -277,7 +230,7 @@ static void profile_card(SDL_Renderer *renderer, const Setup *setup, int id, con
 static void render_setup(SDL_Renderer *renderer, const Setup *setup) {
     color(renderer,ink);
     SDL_RenderClear(renderer);
-    landscape(renderer);
+    landscape(renderer, setup->illustration);
     text(renderer,391,37,"SET UP MISTENGINE",4,paper);
     text(renderer,391,86,"SELECT YOUR INSTALLED DOS GAME FOLDER TO BEGIN.",2,muted);
     line(renderer,391,116,1120,116,edge);
@@ -739,6 +692,7 @@ SetupResult setup_run(SetupPreferences *preferences, const char *settings, GameD
                       const char *initial_error, bool use_legacy_profile) {
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return SETUP_ERROR;
     SDL_Window *window = SDL_CreateWindow("MistEngine | Setup",WIDTH,HEIGHT,SDL_WINDOW_RESIZABLE);
+    branding_window_icon(window);
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window,"software") : NULL;
     if (!renderer || !SDL_SetRenderLogicalPresentation(renderer,WIDTH,HEIGHT,SDL_LOGICAL_PRESENTATION_LETTERBOX)) {
         SDL_DestroyRenderer(renderer);
@@ -750,6 +704,7 @@ SetupResult setup_run(SetupPreferences *preferences, const char *settings, GameD
     SDL_RaiseWindow(window);
     Setup setup = {.prefs = preferences,.game = game,.window = window,.settings = settings,
                    .focus = -1,.hover = -1,.use_legacy_profile = use_legacy_profile};
+    setup.illustration = branding_illustration(renderer);
     strcpy(setup.message,"Browse for the installed game. After typing or pasting a path, choose Check Files.");
     if (initial_error && *initial_error) {
         installation_error(&setup,initial_error);
@@ -779,6 +734,7 @@ SetupResult setup_run(SetupPreferences *preferences, const char *settings, GameD
     }
     if (result != SETUP_ACCEPT && setup.install_ok) gd_close(game);
     if (SDL_TextInputActive(window)) SDL_StopTextInput(window);
+    if (setup.illustration) SDL_DestroyTexture(setup.illustration);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
