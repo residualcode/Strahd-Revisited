@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(MistEngine VERSION 0.1.0 LANGUAGES C)
+project(MistEngine VERSION 0.1.1 LANGUAGES C)
 message(STATUS "MistEngine ${PROJECT_VERSION}-alpha")
 
 find_package(SDL3 3.2 CONFIG REQUIRED)
