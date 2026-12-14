@@ -1,47 +1,44 @@
 <p align="center">
-  <img src="docs/images/mistengine.png" width="300" alt="MistEngine emblem: bats crossing a golden moon above misty pine trees">
+  <img src="docs/images/mistengine.png" width="220" alt="MistEngine emblem: bats crossing a golden moon above misty pine trees">
 </p>
 
 <h1 align="center">Strahd Revisited · MistEngine</h1>
 
-<p align="center"><em>The Complete Adventure</em></p>
+<p align="center"><strong>v0.2.0-alpha · The Complete Adventure</strong></p>
 
 <p align="center">
-  <a href="https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.2.0-alpha">v0.2.0-alpha</a> ·
-  <a href="native/BUILDING.md">Build &amp; play</a> ·
+  <a href="#downloads">Downloads</a> ·
+  <a href="https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.2.0-alpha">Release notes</a> ·
+  <a href="#start-here">First launch</a> ·
   <a href="COMPATIBILITY.md">Compatibility</a> ·
   <a href="LICENSE">MIT license</a>
 </p>
 
 ---
 
-MistEngine is an unofficial native C/SDL3 engine for *Ravenloft: Strahd's Possession* (1994). Play through the campaign with original game resources, Classic controls or modern movement and mouselook.
+MistEngine is an unofficial native C/SDL3 engine for *Ravenloft: Strahd's Possession* (1994). Create two heroes, recruit companions and follow the campaign through the final confrontation with Strahd and the ending credits. Choose **Classic** for the original-style interface or **Enhanced** for widescreen play and mouselook.
 
-> **v0.2.0-alpha — The Complete Adventure.** You can now take a new party from character creation through the final encounter and ending credits. This is still an alpha. You must supply a supported DOS installation and original media. No game files or Roland ROMs are included. MistEngine reads game data and compatibility tables at runtime and does not execute the DOS program.
-
-## At a glance
-
-| Feature | What to expect |
-| --- | --- |
-| Classic | Original-style 4:3 presentation, clickable HUD and dialogue artwork |
-| Enhanced | Widescreen layout, modern movement and free mouselook |
-| Adventure | Character creation, recruitment, exploration, combat, spellcasting and native saves |
-| Audio | Built-in AdLib and optional Roland MT-32/CM-32L through Munt |
-| Interface | First-run setup, pause menu, options and persistent preferences |
-| Developer tools | Isolated test saves, enemy-strike protection and placement diagnostics |
+> **Bring your own game files.** You need a [supported DOS installation and original CD resources](native/BUILDING.md#original-game-files). No original game files or Roland ROMs are included. MistEngine reads the data directly without running the DOS program.
 
 ## Downloads
 
-| Platform | Release archive | Launch |
-| --- | --- | --- |
-| Apple Silicon, macOS 27.0 or later | [macOS ARM64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-macos-arm64.zip) | MistEngine.app |
-| Windows x64 | [Windows AMD64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-windows-x64.zip) | Play.cmd |
+| v0.2.0-alpha prerelease | Download | Verify | After extraction |
+| --- | --- | --- | --- |
+| macOS 27.0+ · Apple Silicon | [ARM64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-macos-arm64.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-macos-arm64.zip.sha256) | Open `MistEngine.app` |
+| Windows · 64-bit | [x64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-windows-x64.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-windows-x64.zip.sha256) | Run `Play.cmd` |
+| Source for both builds | [Source ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-source.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-source.zip.sha256) | [Build from source](native/BUILDING.md) |
 
-See the [release notes](RELEASE-NOTES.md) and [known limitations](COMPATIBILITY.md) for details. The project is independent and is not affiliated with the original developers, publisher or rights holders.
+**Building this release?** Use the Source ZIP above or [commit `24372a7`](https://github.com/residualcode/Strahd-Revisited/tree/24372a7b8973947a564604269d352a0fd780e0f4). GitHub’s automatic “Source code” archives for this tag contain the previous version.
+
+## What’s new in The Complete Adventure
+
+Travel through the mists beyond Barovia, solve puzzles and change your party as the story unfolds. Classic and Enhanced share the same six native save slots. **Back up older saves before upgrading** and rotate slots as you play.
+
+Four automated playthroughs reached the credits, covering both final decisions in both profiles. Both native builds passed automated checks. These checks did not cover hands-on playtesting. Other quest sequences and party combinations can still fail, and timing, controls and presentation can differ from DOS. See [compatibility and known issues](COMPATIBILITY.md).
 
 ## Start here
 
-1. Download the ZIP for your platform and compare its SHA-256 with the release checksum. Extract the entire archive into a writable folder. Keep the included library with the application. On macOS, the app is ad hoc signed and unnotarized. For a source build, see [Build and launch](native/BUILDING.md).
+1. Compare the ZIP’s SHA-256 with the matching checksum above. Extract the entire archive into a writable folder and launch the app or script listed in the table. On Windows, keep `SDL3.dll` beside the executable. On macOS, the app is ad hoc signed and unnotarized, so macOS may block it.
 2. Browse to the installed DOS folder or paste its path. Look for `COLORS`, `INIT`, `LEVELS.DAT` and `RES0`. Use Advanced Options only if the DOS program files live separately. [Required files and fingerprints](native/BUILDING.md#original-game-files)
 3. Choose **Check Files**. Check the Quick Start and CD indicators. Choose **AdLib** to use the original instruments without additional software. Select a profile and continue. The next launch should remember the installation.
 4. Skip the introduction with Escape if desired. Choose **Quick Start** for the original party, create a party, or load a native save. Use the arrow keys and Enter or click.
@@ -76,10 +73,8 @@ Choose character creation from the title. Watch the two deals or use Enter, Spac
 
 Start with `--dev-mode --campaign` and your explicit `--game-dir` to see DEV. Cheats start off. F2 toggles protection against enemy strikes. F3 restores party HP and prepared spells. F4 adds one coin up to 15 if space permits. [ and ] cycle placement details. This mode uses separate saves and settings. For a diagnostic map visit and image capture see [exploration](native/BUILDING.md#exploration).
 
-## How far can I play?
-
-Automated playthroughs took newly created parties to the ending credits in Classic and Enhanced, covering both final decisions. Other combinations of party members, spells, quest order and saves may still reveal progression bugs. Keep backups and rotate slots. See [compatibility and known issues](COMPATIBILITY.md).
+## Help and project information
 
 For missing files, sound or write errors see [troubleshooting](native/BUILDING.md#troubleshooting). [Report a problem](CONTRIBUTING.md) with the version and steps that reproduce it. Please keep game data and personal information out of reports.
 
-The engine uses resource analysis and behavioral reverse engineering. The [MIT License](LICENSE) covers MistEngine-owned implementation material. See the license and [third-party notices](THIRD-PARTY-NOTICES.md).
+The project is independent and is not affiliated with the original developers, publisher or rights holders. The engine uses resource analysis and behavioral reverse engineering. The [MIT License](LICENSE) covers MistEngine-owned implementation material. See the [third-party notices](THIRD-PARTY-NOTICES.md).
