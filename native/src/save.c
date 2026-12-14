@@ -27,7 +27,8 @@
 #endif
 
 enum {
-    SAVE_FORMAT = 1, SAVE_FORMAT_CURSOR = 2, HEADER_SIZE = 24, MAX_PAYLOAD = 1024*1024,
+    SAVE_FORMAT = 1, SAVE_FORMAT_CURSOR = 2, SAVE_FORMAT_ROSTER = 3,
+    HEADER_SIZE = 24, MAX_PAYLOAD = 1024*1024,
     MAX_AREAS = 256, MAX_ACTORS = 8192, MAX_DOORS = 4096, MAX_CHANGES = 4096
 };
 static const uint8_t signature[8] = {'S','T','R','A','H','D','S','V'};
@@ -566,6 +567,8 @@ static void campaign_fields(SaveCodec *codec, Campaign *campaign) {
     ARRAY(campaign->original_flags); SIGNED(campaign->assassin_hp);
     UNSIGNED(campaign->combat_tick, 8); UNSIGNED(campaign->spell_ready, 8);
     REAL(campaign->combat_remainder); UNSIGNED(campaign->next_hand, 1);
+    unsigned members = codec->version == SAVE_FORMAT_ROSTER ? campaign_size(campaign) : SAVE_LEGACY_MEMBERS;
+    if (campaign->next_hand >= members*PARTY_HANDS) codec->failed = true;
     REAL(campaign->hour_elapsed); FLAG(campaign->camp_contents_available);
     for (unsigned i = 0; i < CAMP_CONTAINERS; ++i) {
         for (unsigned j = 0; j < CAMP_CONTAINER_SLOTS; ++j) {
@@ -587,9 +590,47 @@ static void clock_fields(SaveCodec *codec, AnimationClock *clock) {
     UNSIGNED(clock->ticks, 8); REAL(clock->remainder);
 }
 
+/* Versions 1 and 2 have an implicit founding pair and no companion
+   records. Decode into a zero-initialized adventure, so those files
+   promote without creating characters, items or new flags. Version 3
+   adds an explicit count, four one-based template IDs and a bit set of
+   dismissed templates before the member records. All records retain
+   the existing field layout. The mask imposes a unique, bounded order. */
+static bool roster_valid(const Campaign *campaign, unsigned count) {
+    unsigned used = campaign->departed_mask, founders = 0;
+    if (count < CAMPAIGN_FOUNDERS || count > PARTY_CAPACITY || used >> PARTY_TEMPLATES) return false;
+    for (unsigned i = 0; i < PARTY_CAPACITY; ++i) {
+        unsigned id = campaign->companion[i];
+        if (i >= count) {
+            if (id) return false;
+        } else if (!id) {
+            ++founders;
+        } else {
+            if (id > PARTY_TEMPLATES || (used & (1u << (id-1)))) return false;
+            used |= 1u << (id-1);
+        }
+    }
+    return founders == CAMPAIGN_FOUNDERS;
+}
+
 static void prefix_fields(SaveCodec *codec, SavedAdventure *state) {
-    UNSIGNED(state->level, 2); UNSIGNED(state->campaign.hour, 1); UNSIGNED(state->member, 1);
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) member_fields(codec, &state->campaign.party[i]);
+    Campaign *campaign = &state->campaign;
+    UNSIGNED(state->level, 2); UNSIGNED(campaign->hour, 1); UNSIGNED(state->member, 1);
+    unsigned count = SAVE_LEGACY_MEMBERS;
+    if (codec->version == SAVE_FORMAT_ROSTER) {
+        if (!codec->reading) count = campaign_size(campaign);
+        UNSIGNED(count, 1);
+        ARRAY(campaign->companion);
+        UNSIGNED(campaign->departed_mask, 2);
+        if (count == CAMPAIGN_FOUNDERS && !campaign->departed_mask) codec->failed = true;
+    } else if (campaign->departed_mask) codec->failed = true;
+    if (codec->failed || state->member >= count || !roster_valid(campaign,count)) {
+        codec->failed = true;
+        return;
+    }
+    for (unsigned i = 0; i < count; ++i) member_fields(codec, &campaign->party[i]);
+    for (unsigned id = 0; id < PARTY_TEMPLATES; ++id)
+        if (campaign->departed_mask & (1u << id)) member_fields(codec, &campaign->departed[id]);
 }
 
 static void world_fields(SaveCodec *codec, WorldState *world) {
@@ -667,7 +708,7 @@ static void adventure_fields(SaveCodec *codec, SavedAdventure *state, unsigned l
             item->in_bounds = item->player_drop = true;
         }
     }
-    if (codec->version == SAVE_FORMAT_CURSOR) {
+    if (codec->version == SAVE_FORMAT_CURSOR || codec->version == SAVE_FORMAT_ROSTER) {
         UNSIGNED(state->campaign.cursor_item, 2);
         FLAG(state->campaign.cursor_identified);
     }
@@ -737,6 +778,62 @@ static bool member_valid(const GameData *game, const CampaignMember *member, uin
     return true;
 }
 
+/* A roster ID follows the original template across formation changes.
+   HP, gear and experience may evolve independently. A dismissed record
+   cannot retain a second copy of transferred or dropped possessions. */
+static bool companion_valid(const GameData *game, const Campaign *campaign,
+                            const CampaignMember *member, unsigned id, bool departed) {
+    CampaignMember original;
+    if (!campaign_supported_companion(id) || !member_valid(game, member, campaign->combat_tick)
+        || !campaign_template(game, id, &original)
+        || memcmp(member->name,original.name,sizeof(member->name))
+        || (member->portrait_offset != original.portrait_offset
+            && (departed || !campaign_flag(campaign,60) || campaign_flag(campaign,61)
+                || id == 5 || id == 8 || id == 4
+                || member->portrait_offset != original.portrait_offset+2*PORTRAIT_SEX_STRIDE))
+        || member->sex != original.sex || member->race != original.race
+        || memcmp(member->classes, original.classes, sizeof(member->classes))) return false;
+    if (!departed) return true;
+    if (member->identified || member->spell_armor || member->blur_until) return false;
+    for (unsigned hand = 0; hand < PARTY_HANDS; ++hand)
+        if (member->hand_ready[hand]) return false;
+    for (unsigned i = 0; i < CAMPAIGN_SLOTS; ++i)
+        if (member->inventory[i] != -1) return false;
+    return true;
+}
+
+static bool companions_valid(const GameData *game, const Campaign *campaign) {
+    unsigned count = campaign_size(campaign);
+    if (!roster_valid(campaign,count)) return false;
+    unsigned active = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (!campaign->companion[i]) {
+            if (!member_valid(game,&campaign->party[i],campaign->combat_tick)) return false;
+            continue;
+        }
+        unsigned id = campaign->companion[i]-1;
+        active |= 1u << id;
+        if (!companion_valid(game,campaign,&campaign->party[i],id,false)) return false;
+    }
+    if (!active && !campaign->departed_mask) return true;
+    for (unsigned id = 0; id < PARTY_TEMPLATES; ++id) {
+        unsigned bit = 1u << id;
+        if (campaign_flag(campaign,4+id) != ((active & bit) != 0)) return false;
+        unsigned decline = campaign_decline_flag(id);
+        if ((active & bit) && (campaign_flag(campaign,15+id)
+            || (decline && campaign_flag(campaign,decline)))) return false;
+        if (id == 2 && ((active | campaign->departed_mask) & bit)) {
+            if (!campaign_flag(campaign,48) || !campaign_flag(campaign,65)
+                || campaign_flag(campaign,17) != ((campaign->departed_mask & bit) != 0)) return false;
+        }
+        if (!(campaign->departed_mask & bit)) continue;
+        const CampaignMember *member = &campaign->departed[id];
+        if (!companion_valid(game,campaign,member,id,true)
+            || (id != 2 && campaign_flag(campaign,15+id) && member->hp > 0)) return false;
+    }
+    return true;
+}
+
 static bool position_valid(const GdMap *map, uint32_t x, uint32_t y) {
     return (x >> 16) < map->width && (y >> 16) < map->height;
 }
@@ -744,8 +841,10 @@ static bool position_valid(const GdMap *map, uint32_t x, uint32_t y) {
 static bool actor_valid(NpcActor *actor, const GameData *game, const GdPlacement *record,
                         const GdMap *map, unsigned ordinal) {
     NpcActor original = npc_actor_for_placement(game, record, ordinal);
-    if (actor->record_offset != record->record_offset || actor->heading > 7 || actor->gait > 3
-        || actor->phase > NPC_COMMITTED || actor->disposition > NPC_RELEASED
+    if (actor->record_offset != record->record_offset || actor->heading > 7
+        || actor->gait > ((record->type_id == 8 && actor->phase == NPC_RELOCATING) ? 5u : 3u)
+        || actor->phase > (record->type_id == 8 ? NPC_RANGED_RECOVER : NPC_COMMITTED)
+        || actor->disposition > NPC_RELEASED
         || actor->disposition == NPC_SURRENDERED || actor->hp < 0
         || (record->in_bounds ? !position_valid(map, actor->x_fixed, actor->y_fixed)
                               : actor->x_fixed != record->x_fixed || actor->y_fixed != record->y_fixed))
@@ -754,6 +853,14 @@ static bool actor_valid(NpcActor *actor, const GameData *game, const GdPlacement
     if (!actor->def.supported)
         return actor->disposition == NPC_NONCOMBATANT && actor->hp == 0
             && actor->x_fixed == record->x_fixed && actor->y_fixed == record->y_fixed;
+    if (record->type_id == 8) {
+        if (actor->hp > (int)actor->def.hit_dice*8 || actor->phase == NPC_COMMITTED
+            || actor->wait > NPC_RECOVERY_TICKS) return false;
+        if (actor->disposition == NPC_NONCOMBATANT)
+            return actor->phase == NPC_IDLE && !actor->gait && !actor->wait
+                && actor->x_fixed == record->x_fixed && actor->y_fixed == record->y_fixed;
+        return actor->disposition == NPC_HOSTILE;
+    }
     return actor->disposition != NPC_NONCOMBATANT && actor->hp <= (int)actor->def.hit_dice*8
         && actor->gait < actor->def.walk_frames;
 }
@@ -791,6 +898,13 @@ static bool change_valid(const WorldChange *change, const GameData *game, const 
             const GdCellEvent *event = &map->events[i];
             if (event->record_offset == key) {
                 unsigned mask = event->raw[0] == 3 ? 4u : event->raw[0] == 2 ? 1u : 0u;
+                if ((change->area_id == 6 || change->area_id == 29) && event->raw[0] == 2) mask |= 4;
+                if ((change->area_id == 4 || change->area_id == 6) && event->raw[0] == 6) mask = 4;
+                if (((change->area_id >= 3 && change->area_id <= 6) || change->area_id == 1 || change->area_id == 0
+                     || change->area_id == 9 || change->area_id == 14 || change->area_id == 31
+                     || change->area_id == 18 || change->area_id == 8 || change->area_id == 10)
+                    && event->raw[0] == 4)
+                    return change->value == (event->raw[1] & ~4u);
                 return mask && !((event->raw[1] ^ change->value) & ~mask);
             }
         }
@@ -818,8 +932,29 @@ static bool area_valid(SavedAdventure *state, GameData *game, const GdMap *map, 
         unsigned count = 0;
         while (count < map->placement_count && map->placements[count].kind == GD_PLACEMENT_NPC) ++count;
         if (count != area->count) return false;
-        for (unsigned i = 0; i < count; ++i)
-            if (!actor_valid(&area->actors[i], game, &map->placements[i], map, i)) return false;
+        /* Movie 7 sets 37 outside area 12. Until reentry the saved group
+           is still inert. Afterwards all eight use the type 1 definition. */
+        int converted = -1;
+        for (unsigned i = 0; i < count; ++i) {
+            GdPlacement record = map->placements[i];
+            if (level == 12 && record.type_id == 78) {
+                NpcDisposition status = area->actors[i].disposition;
+                bool active = status == NPC_HOSTILE;
+                if (status != NPC_NONCOMBATANT && !active) return false;
+                if (converted != -1 && active != converted) return false;
+                converted = active;
+                bool eligible = campaign_flag(&state->campaign,37);
+                if ((active && !eligible) || (state->level == 12 && eligible != active)) return false;
+                if (active) record.type_id = 1;
+            }
+            if (level == 29 && record.type_id == 8) {
+                NpcActor *boss = &area->actors[i];
+                bool revealed = campaign_flag(&state->campaign,58);
+                if (boss->disposition != (revealed ? NPC_HOSTILE : NPC_NONCOMBATANT)
+                    || campaign_flag(&state->campaign,81) != (revealed && !boss->hp)) return false;
+            }
+            if (!actor_valid(&area->actors[i], game, &record, map, i)) return false;
+        }
     } else if (level == state->level && level != campaign_start.level) return false;
 
     size_t doors_found = 0;
@@ -854,11 +989,11 @@ static bool validate(SavedAdventure *state, GameData *game) {
         || (campaign->cursor_item && (!item_valid(game, (int)campaign->cursor_item-1)
                                      || !campaign_item_movable((int)campaign->cursor_item-1)))
         || (!campaign->cursor_item && campaign->cursor_identified)
-        || state->level >= levels || state->member >= CAMPAIGN_PARTY
+        || state->level >= levels || state->member >= campaign_size(campaign)
         || (!campaign->arrived && state->level != campaign_start.level)
         || (campaign->arrived && campaign->assassin_hp > 0)
         || campaign->hour > 23 || !in_range(campaign->hour_elapsed, 0, CAMPAIGN_SECONDS_PER_HOUR)
-        || campaign->next_hand >= CAMPAIGN_PARTY*PARTY_HANDS || campaign->combat_tick > UINT64_MAX/2
+        || campaign->next_hand >= campaign_size(campaign)*PARTY_HANDS || campaign->combat_tick > UINT64_MAX/2
         || campaign->spell_ready > campaign->combat_tick+64
         || !in_range(campaign->combat_remainder, 0, CAMPAIGN_TICK_SECONDS)
         || !isfinite(state->yaw) || fabs(state->yaw) > 1e9
@@ -870,8 +1005,9 @@ static bool validate(SavedAdventure *state, GameData *game) {
         if (!clock_valid(state->animation[i])) return false;
         visit[i] |= state->npcs.areas[i].initialized;
     }
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i)
-        if (!member_valid(game, &campaign->party[i], campaign->combat_tick)) return false;
+    bool expanded = campaign->departed_mask || campaign_size(campaign) > CAMPAIGN_FOUNDERS;
+    ContainerOwners owners;
+    if (!companions_valid(game,campaign) || (expanded && !campaign_owners(campaign,game,&owners))) return false;
     if (campaign->camp_contents_available) for (unsigned i = 0; i < CAMP_CONTAINERS; ++i)
         for (unsigned j = 0; j < CAMP_CONTAINER_SLOTS; ++j)
             if (!item_valid(game, campaign->camp_contents[i][j])) return false;
@@ -899,6 +1035,7 @@ static bool validate(SavedAdventure *state, GameData *game) {
         const DroppedItem *drop = &state->drops[i];
         if (drop->placement.hidden) continue;
         if (drop->area >= levels || !item_valid(game, drop->placement.type_id)) return false;
+        if (expanded && !campaign_ground_owner(campaign,game,drop->placement.type_id,&owners)) return false;
         visit[drop->area] = true;
     }
     for (unsigned level = 0; level < levels; ++level) {
@@ -924,7 +1061,8 @@ static SaveResult read_payload(const char *directory, unsigned slot, SaveCodec *
     if (fread(header, 1, sizeof(header), file) == sizeof(header) && !memcmp(header, signature, sizeof(signature))) {
         size_t length = (size_t)little_endian(header+12, 4, 0, true);
         codec->version = (unsigned)little_endian(header+8, 4, 0, true);
-        if (codec->version != SAVE_FORMAT && codec->version != SAVE_FORMAT_CURSOR) result = SAVE_VERSION;
+        if (codec->version != SAVE_FORMAT && codec->version != SAVE_FORMAT_CURSOR
+            && codec->version != SAVE_FORMAT_ROSTER) result = SAVE_VERSION;
         else if (length && length <= MAX_PAYLOAD) {
             codec->bytes = malloc(length);
             if (!codec->bytes) result = SAVE_MEMORY;
@@ -951,13 +1089,16 @@ SaveSlot save_peek(const char *directory, unsigned slot) {
     if (summary.status == SAVE_OK) {
         SavedAdventure state = {0};
         prefix_fields(&codec, &state);
-        if (codec.failed || state.campaign.hour > 23 || state.level >= MAX_AREAS
-            || !name_valid(state.campaign.party[0].name) || !name_valid(state.campaign.party[1].name))
+        unsigned count = campaign_size(&state.campaign);
+        if (codec.failed || state.campaign.hour > 23 || state.level >= MAX_AREAS)
             summary.status = SAVE_CORRUPT;
-        else {
+        for (unsigned i = 0; i < count; ++i)
+            if (!name_valid(state.campaign.party[i].name)) summary.status = SAVE_CORRUPT;
+        if (summary.status == SAVE_OK) {
             summary.hour = state.campaign.hour;
             summary.level = state.level;
-            for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i)
+            summary.count = count;
+            for (unsigned i = 0; i < count; ++i)
                 memcpy(summary.names[i], state.campaign.party[i].name, sizeof(summary.names[i]));
         }
         free(codec.bytes);
@@ -982,7 +1123,24 @@ SaveResult save_read(const char *directory, unsigned slot, GameData *game, Saved
     return result;
 }
 
+/* Unused slots normally contain the all-zero initializer. An explicitly
+   emptied inventory is also acceptable. Refuse to silently omit a live
+   record or its possessions if its owner/roster bit was lost. */
+static bool vacant(const CampaignMember *member) {
+    if (member->name[0] || member->max_hp || member->hp || member->identified) return false;
+    int empty = member->inventory[0];
+    if (empty != 0 && empty != -1) return false;
+    for (unsigned i = 1; i < CAMPAIGN_SLOTS; ++i)
+        if (member->inventory[i] != empty) return false;
+    return true;
+}
+
 SaveResult save_write(const char *directory, unsigned slot, bool overwrite, GameData *game, SavedAdventure *state) {
+    for (unsigned i = campaign_size(&state->campaign); i < PARTY_CAPACITY; ++i)
+        if (!vacant(&state->campaign.party[i])) return SAVE_INVALID;
+    for (unsigned id = 0; id < PARTY_TEMPLATES; ++id)
+        if (!(state->campaign.departed_mask & (1u << id)) && !vacant(&state->campaign.departed[id]))
+            return SAVE_INVALID;
     if (!state->campaign.active || !state->animation || state->campaign.cursor_item > INT16_MAX+1u
         || (!state->campaign.cursor_item && state->campaign.cursor_identified)
         || (state->npcs.areas && state->npcs.count != game->levels.count)) return SAVE_INVALID;
@@ -991,6 +1149,8 @@ SaveResult save_write(const char *directory, unsigned slot, bool overwrite, Game
     SaveResult status = file_status(path);
     if (status != SAVE_EMPTY && (status != SAVE_OCCUPIED || !overwrite)) return status;
     unsigned version = state->campaign.cursor_item ? SAVE_FORMAT_CURSOR : SAVE_FORMAT;
+    if (state->campaign.departed_mask || campaign_size(&state->campaign) > CAMPAIGN_FOUNDERS)
+        version = SAVE_FORMAT_ROSTER;
     SaveCodec codec = {.bytes = malloc(MAX_PAYLOAD), .size = MAX_PAYLOAD, .version = version};
     if (!codec.bytes) return SAVE_MEMORY;
     adventure_fields(&codec, state, game->levels.count);

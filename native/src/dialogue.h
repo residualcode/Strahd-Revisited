@@ -23,7 +23,13 @@ typedef struct {
     Campaign *party; /* Borrowed while an active campaign conversation is open. */
     unsigned count, text_base, text_id, choice_count, effect_count;
     unsigned conversation, art_base, portrait, page;
-    bool has_portrait, recruitment_blocked;
+    bool has_portrait, recruitment_blocked, chapel_key_given;
+    unsigned recruit; /* One-based template request, valid within a response only. */
+    bool (*join)(void *context, Campaign *draft, unsigned id, unsigned reward);
+    /* A response may request world placement after pack overflow. */
+    unsigned drops[DIALOGUE_EFFECTS], drop_count;
+    bool (*place_items)(void *context, const unsigned *items, unsigned count);
+    void *context;
     unsigned exit_target, cinematic; /* Cinematic ID plus one, or zero. */
     bool close_choices;
     char text[1024];

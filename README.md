@@ -4,10 +4,10 @@
 
 <h1 align="center">Strahd Revisited · MistEngine</h1>
 
-<p align="center"><em>The mists return.</em></p>
+<p align="center"><em>The Complete Adventure</em></p>
 
 <p align="center">
-  <a href="https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.1.0-alpha">v0.1.0-alpha</a> ·
+  <a href="https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.2.0-alpha">v0.2.0-alpha</a> ·
   <a href="native/BUILDING.md">Build &amp; play</a> ·
   <a href="COMPATIBILITY.md">Compatibility</a> ·
   <a href="LICENSE">MIT license</a>
@@ -15,9 +15,9 @@
 
 ---
 
-MistEngine is an unofficial native C/SDL3 engine for *Ravenloft: Strahd's Possession* (1994). Explore the opening adventure with original game resources, Classic controls or modern movement and mouselook.
+MistEngine is an unofficial native C/SDL3 engine for *Ravenloft: Strahd's Possession* (1994). Play through the campaign with original game resources, Classic controls or modern movement and mouselook.
 
-> **Early, source-only alpha.** The opening, Svalich Woods and early Barovia are the current tested route. The complete campaign is not yet playable. You must supply a supported DOS installation and original media; no original game files or Roland ROMs are included. MistEngine reads game data and compatibility tables at runtime and does not execute the DOS program.
+> **v0.2.0-alpha — The Complete Adventure.** You can now take a new party from character creation through the final encounter and ending credits. This is still an alpha. You must supply a supported DOS installation and original media. No game files or Roland ROMs are included. MistEngine reads game data and compatibility tables at runtime and does not execute the DOS program.
 
 ## At a glance
 
@@ -25,36 +25,23 @@ MistEngine is an unofficial native C/SDL3 engine for *Ravenloft: Strahd's Posses
 | --- | --- |
 | Classic | Original-style 4:3 presentation, clickable HUD and dialogue artwork |
 | Enhanced | Widescreen layout, modern movement and free mouselook |
-| Adventure | Character creation, cinematics, combat, inventory, spellcasting and native saves; partial campaign |
-| Audio | Built-in AdLib; optional Roland MT-32/CM-32L through Munt |
+| Adventure | Character creation, recruitment, exploration, combat, spellcasting and native saves |
+| Audio | Built-in AdLib and optional Roland MT-32/CM-32L through Munt |
 | Interface | First-run setup, pause menu, options and persistent preferences |
 | Developer tools | Isolated test saves, enemy-strike protection and placement diagnostics |
 
-## Screenshots
+## Downloads
 
-From the first Vistani card deal to the streets of Barovia in *Ravenloft: Strahd’s Possession*. Select any image to open the full 1920 × 1200 capture.
-
-| | |
-|:---:|:---:|
-| [![Create Characters is highlighted beneath the Ravenloft logo in the moonlight.](docs/images/screenshots/title.png)](docs/images/screenshots/title.png)<br>**Title screen** | [![A Vistani fortune teller lays a second card on the table.](docs/images/screenshots/vistani-cards.png)](docs/images/screenshots/vistani-cards.png)<br>**Vistani cards** |
-| [![Autumn trees fill the view above the original movement arrows and party portraits.](docs/images/screenshots/classic.png)](docs/images/screenshots/classic.png)<br>**Classic gameplay** | [![A seated skeleton beside a table at camp, with party health and keyboard controls below.](docs/images/screenshots/enhanced.png)](docs/images/screenshots/enhanced.png)<br>**Enhanced gameplay** |
-| [![A Vistani traveller gives directions to Barovia beside a portrait and a choice of reply.](docs/images/screenshots/dialogue.png)](docs/images/screenshots/dialogue.png)<br>**Restored dialogue** | [![A villager in blue stands on a street beneath the mountains.](docs/images/screenshots/barovia.png)](docs/images/screenshots/barovia.png)<br>**Exploring Barovia** |
-| [![The game directory prompt, experience profiles and music choices in MistEngine.](docs/images/screenshots/setup.png)](docs/images/screenshots/setup.png)<br>**First-run setup** | [![Music and effects levels with the Enhanced experience selected.](docs/images/screenshots/options.png)](docs/images/screenshots/options.png)<br>**Adventure options** |
-
-*Captured with MistEngine v0.1.0-alpha (RC4) using a separately installed copy of the game. Original game artwork belongs to its respective owners.*
-
-## Platform status
-
-| Platform | Status in this alpha |
-| --- | --- |
-| Apple Silicon macOS | Clean source build, automated testing and local playtesting |
-| Windows x64 | Cross-compilation passed; final native build and distribution acceptance pending |
+| Platform | Release archive | Launch |
+| --- | --- | --- |
+| Apple Silicon, macOS 27.0 or later | [macOS ARM64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-macos-arm64.zip) | MistEngine.app |
+| Windows x64 | [Windows AMD64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-windows-x64.zip) | Play.cmd |
 
 See the [release notes](RELEASE-NOTES.md) and [known limitations](COMPATIBILITY.md) for details. The project is independent and is not affiliated with the original developers, publisher or rights holders.
 
 ## Start here
 
-1. Choose the source archive matching the [release notes](RELEASE-NOTES.md) and follow [Build and launch](native/BUILDING.md). If using a separately approved Windows binary, choose the clean ZIP and extract the whole folder before running `Play.cmd`.
+1. Download the ZIP for your platform and compare its SHA-256 with the release checksum. Extract the entire archive into a writable folder. Keep the included library with the application. On macOS, the app is ad hoc signed and unnotarized. For a source build, see [Build and launch](native/BUILDING.md).
 2. Browse to the installed DOS folder or paste its path. Look for `COLORS`, `INIT`, `LEVELS.DAT` and `RES0`. Use Advanced Options only if the DOS program files live separately. [Required files and fingerprints](native/BUILDING.md#original-game-files)
 3. Choose **Check Files**. Check the Quick Start and CD indicators. Choose **AdLib** to use the original instruments without additional software. Select a profile and continue. The next launch should remember the installation.
 4. Skip the introduction with Escape if desired. Choose **Quick Start** for the original party, create a party, or load a native save. Use the arrow keys and Enter or click.
@@ -91,7 +78,7 @@ Start with `--dev-mode --campaign` and your explicit `--game-dir` to see DEV. Ch
 
 ## How far can I play?
 
-The current route covers the opening, woods, road, brigand branches and camp, then early Barovia interactions at Blood o' the Vine, including a potion and an escort cinematic. Fog travel and the complete campaign remain unfinished. See [compatibility and known issues](COMPATIBILITY.md) before relying on a save.
+Automated playthroughs took newly created parties to the ending credits in Classic and Enhanced, covering both final decisions. Other combinations of party members, spells, quest order and saves may still reveal progression bugs. Keep backups and rotate slots. See [compatibility and known issues](COMPATIBILITY.md).
 
 For missing files, sound or write errors see [troubleshooting](native/BUILDING.md#troubleshooting). [Report a problem](CONTRIBUTING.md) with the version and steps that reproduce it. Please keep game data and personal information out of reports.
 

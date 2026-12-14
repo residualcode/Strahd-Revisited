@@ -69,6 +69,48 @@ static bool read_camp_contents(FILE *file, Campaign *campaign, const GameData *g
     return false;
 }
 
+/* Both installed templates and opening records use the DOS 0x248-byte layout. */
+static bool import_record(const GameData *game, const uint8_t *row, CampaignMember *pc) {
+    memcpy(pc->name, row, 16);
+    pc->hp = signed_word(row + 0x1c);
+    pc->max_hp = signed_word(row + 0x1e);
+    pc->portrait_offset = row[0x12] < 23 && row[0x13] < 2
+        ? row[0x12] + 23 * row[0x13] + ((word(row + 0x10) & 0x100) ? 46 : 0)
+        : -1;
+    memcpy(pc->classes, row + 0x15, sizeof(pc->classes));
+    pc->sex = row[0x13];
+    pc->race = row[0x14];
+    pc->age = word(row+0x18);
+    pc->alignment = row[0x1a];
+    for (unsigned attr = 0; attr < ATTRIBUTES; ++attr) {
+        pc->base_attributes[attr] = row[0x32+2*attr];
+        pc->attributes[attr] = row[0x33+2*attr];
+    }
+    for (unsigned slot = 0; slot < PARTY_CLASSES; ++slot) {
+        int level = signed_word(row+0x20+2*slot);
+        if (pc->classes[slot] == 255) continue;
+        if (pc->classes[slot] >= 6 || level < 1 || level > 20)
+            return false;
+        pc->levels[slot] = (uint8_t)level;
+        pc->experience[slot] = dword(row+0x26+4*slot);
+    }
+    pc->base_armor_class = signed_byte(row[0x1b]);
+    memcpy(pc->spellbook, row+0x6a, sizeof(pc->spellbook));
+    pc->identified = dword(row + 0x12b);
+    pc->base_exceptional_strength = row[0x3e];
+    pc->exceptional_strength = row[0x3f];
+    if (word(row + 0x10) & 0x8000 || pc->hp <= 0 || pc->hp > pc->max_hp
+        || !pc->levels[0] || pc->attributes[STRENGTH] > 24 || pc->exceptional_strength > 100)
+        return false;
+    for (unsigned slot = 0; slot < CAMPAIGN_SLOTS; ++slot) {
+        int item = signed_word(row + 0x40 + slot * 2);
+        if (item != -1 && !campaign_item(game, (unsigned)item))
+            return false;
+        pc->inventory[slot] = (int16_t)item;
+    }
+    return true;
+}
+
 bool campaign_begin(Campaign *campaign, GameData *game, uint32_t seed) {
     enum { PARTY_OFFSET = 0x77, MEMBER_SIZE = 0x248 };
     char path[8192];
@@ -90,46 +132,10 @@ bool campaign_begin(Campaign *campaign, GameData *game, uint32_t seed) {
     memcpy(next.original_flags, bytes + 0x32, sizeof(next.original_flags));
     for (unsigned i = 0; i < sizeof(next.original_flags); ++i)
         if (next.original_flags[i]) return entry_error(game, "Quick Start campaign flags have already changed");
-    for (unsigned member = 0; member < CAMPAIGN_PARTY; ++member) {
+    for (unsigned member = 0; member < CAMPAIGN_FOUNDERS; ++member) {
         const uint8_t *row = bytes + PARTY_OFFSET + member * MEMBER_SIZE;
         CampaignMember *pc = &next.party[member];
-        memcpy(pc->name, row, 16);
-        pc->hp = signed_word(row + 0x1c);
-        pc->max_hp = signed_word(row + 0x1e);
-        pc->portrait_offset = row[0x12] < 23 && row[0x13] < 2
-            ? row[0x12] + 23 * row[0x13] + ((word(row + 0x10) & 0x100) ? 46 : 0)
-            : -1;
-        memcpy(pc->classes, row + 0x15, sizeof(pc->classes));
-        pc->sex = row[0x13];
-        pc->race = row[0x14];
-        pc->age = word(row+0x18);
-        pc->alignment = row[0x1a];
-        for (unsigned attr = 0; attr < ATTRIBUTES; ++attr) {
-            pc->base_attributes[attr] = row[0x32+2*attr];
-            pc->attributes[attr] = row[0x33+2*attr];
-        }
-        for (unsigned slot = 0; slot < PARTY_CLASSES; ++slot) {
-            int level = signed_word(row+0x20+2*slot);
-            if (pc->classes[slot] == 255) continue;
-            if (pc->classes[slot] >= 6 || level < 1 || level > 20)
-                return entry_error(game, "Unsupported Quick Start class or level");
-            pc->levels[slot] = (uint8_t)level;
-            pc->experience[slot] = dword(row+0x26+4*slot);
-        }
-        pc->base_armor_class = signed_byte(row[0x1b]);
-        memcpy(pc->spellbook, row+0x6a, sizeof(pc->spellbook));
-        pc->identified = dword(row + 0x12b);
-        pc->base_exceptional_strength = row[0x3e];
-        pc->exceptional_strength = row[0x3f];
-        if (word(row + 0x10) & 0x8000 || pc->hp <= 0 || pc->hp > pc->max_hp
-            || !pc->levels[0] || pc->attributes[STRENGTH] > 24 || pc->exceptional_strength > 100)
-            return entry_error(game, "Invalid Quick Start character");
-        for (unsigned slot = 0; slot < CAMPAIGN_SLOTS; ++slot) {
-            int item = signed_word(row + 0x40 + slot * 2);
-            if (item != -1 && !campaign_item(game, (unsigned)item))
-                return entry_error(game, "Quick Start item definition missing");
-            pc->inventory[slot] = (int16_t)item;
-        }
+        if (!import_record(game,row,pc)) return entry_error(game, "Invalid Quick Start character or item");
     }
     for (unsigned i = 0; i < CAMPAIGN_DROPS; ++i) {
         if (!campaign_item(game, campaign_drop_types[i]) || campaign_has_item(&next, campaign_drop_types[i]))
@@ -200,7 +206,7 @@ bool campaign_place_opening(Campaign *campaign, GdMap *map, const GameData *game
 }
 
 bool campaign_has_item(const Campaign *campaign, unsigned type) {
-    for (unsigned member = 0; member < CAMPAIGN_PARTY; ++member)
+    for (unsigned member = 0; member < campaign_size(campaign); ++member)
         for (unsigned slot = 0; slot < CAMPAIGN_SLOTS; ++slot)
             if (campaign->party[member].inventory[slot] == (int)type) return true;
     return false;
@@ -209,7 +215,7 @@ bool campaign_has_item(const Campaign *campaign, unsigned type) {
 unsigned campaign_count_item(const Campaign *campaign, unsigned type) {
     if (type > INT16_MAX) return 0;
     unsigned count = campaign->cursor_item == type+1;
-    for (unsigned member = 0; member < CAMPAIGN_PARTY; ++member)
+    for (unsigned member = 0; member < campaign_size(campaign); ++member)
         for (unsigned slot = 0; slot < CAMPAIGN_SLOTS; ++slot)
             count += campaign->party[member].inventory[slot] == (int)type;
     return count;
@@ -222,7 +228,7 @@ bool campaign_take_item(Campaign *campaign, unsigned type) {
         campaign->cursor_identified = false;
         return true;
     }
-    for (unsigned member = 0; member < CAMPAIGN_PARTY; ++member) {
+    for (unsigned member = 0; member < campaign_size(campaign); ++member) {
         CampaignMember *pc = &campaign->party[member];
         for (unsigned slot = 0; slot < CAMPAIGN_SLOTS; ++slot) {
             if (pc->inventory[slot] != (int)type) continue;
@@ -233,9 +239,109 @@ bool campaign_take_item(Campaign *campaign, unsigned type) {
     return false;
 }
 
+/* Only the three groups with saved contents can contribute nested coins.
+   A group has one owner. Repeated references would double-spend a slot or
+   form a cycle, so reject them before changing the dialogue's draft. */
+typedef struct {
+    ContainerOwners owners;
+    unsigned total, cursor, group, slot, sought;
+    bool nested;
+} Purse;
+
+static bool inspect_contents(const Campaign *campaign, const GameData *game, int type, Purse *purse) {
+    if (type == -1) return true;
+    const uint8_t *item = campaign_item(game, (unsigned)type);
+    if (!item) return false;
+    if (type == (int)purse->sought) {
+        ++purse->total;
+        return true;
+    }
+    if (!campaign->camp_contents_available || item[0x2f] != 1) return true;
+    for (unsigned group = 0; group < CAMP_CONTAINERS; ++group) {
+        if (item[0x31] != camp_container_groups[group]) continue;
+        if (purse->owners.groups[group]) return false;
+        purse->owners.groups[group] = true;
+        for (unsigned i = 0; i < CAMP_CONTAINER_SLOTS; ++i) {
+            int child = campaign->camp_contents[group][i];
+            if (child == (int)purse->sought && !purse->nested) {
+                purse->nested = true;
+                purse->group = group;
+                purse->slot = i;
+            }
+            if (!inspect_contents(campaign, game, child, purse)) return false;
+        }
+    }
+    return true;
+}
+
+static bool inspect_purse(const Campaign *campaign, const GameData *game, Purse *purse) {
+    if (!purse->sought) purse->sought = BAROVIAN_COIN;
+    if (campaign->cursor_item > INT16_MAX+1u ||
+        !inspect_contents(campaign, game, (int)campaign->cursor_item-1, purse)) return false;
+    purse->cursor = purse->total;
+    for (unsigned i = 0; i < campaign_size(campaign); ++i)
+        for (unsigned j = 0; j < CAMPAIGN_SLOTS; ++j)
+            if (!inspect_contents(campaign, game, campaign->party[i].inventory[j], purse)) return false;
+    return true;
+}
+
+/* C+f4b0. Include the cursor and reachable container contents, even
+   when a present party member is incapacitated. Never scan ground items. */
+bool campaign_carries_item(const Campaign *campaign, const GameData *game, unsigned item) {
+    Purse purse = {.sought = item};
+    return item && item <= INT16_MAX && inspect_purse(campaign,game,&purse) && purse.total;
+}
+
+bool campaign_cursor_contains(const Campaign *campaign, const GameData *game, unsigned item) {
+    Purse purse = {.sought = item};
+    return item && item <= INT16_MAX && inspect_purse(campaign, game, &purse) && purse.cursor;
+}
+
+bool campaign_owners(const Campaign *campaign, const GameData *game, ContainerOwners *owners) {
+    Purse purse = {0};
+    if (!inspect_purse(campaign,game,&purse)) return false;
+    *owners = purse.owners;
+    return true;
+}
+
+bool campaign_ground_owner(const Campaign *campaign, const GameData *game, int type, ContainerOwners *owners) {
+    Purse purse = {.owners=*owners, .sought=BAROVIAN_COIN};
+    if (!inspect_contents(campaign,game,type,&purse)) return false;
+    *owners = purse.owners;
+    return true;
+}
+
+bool campaign_coin_offer(const Campaign *campaign, const GameData *game, unsigned *count) {
+    Purse purse = {0};
+    if (!inspect_purse(campaign, game, &purse)) return false;
+    /* The original predicate counts a cursor container by presence only. */
+    *count = purse.total - purse.cursor + (purse.cursor != 0);
+    return true;
+}
+
+bool campaign_take_coin(Campaign *campaign, const GameData *game, unsigned remaining) {
+    Purse purse = {0};
+    /* No stale offers or excess charges, even if a cursor bag counted as one. */
+    if (!inspect_purse(campaign, game, &purse) || purse.total != remaining) return false;
+    if (campaign_take_item(campaign, BAROVIAN_COIN)) return true;
+    if (!purse.nested) return false;
+    campaign->camp_contents[purse.group][purse.slot] = -1;
+    return true;
+}
+
 bool campaign_grant_item(Campaign *campaign, const GameData *game, unsigned type) {
     if (type > INT16_MAX || !campaign_item(game, type) || !campaign_item_movable((int)type)) return false;
-    if (campaign->cursor_item) return campaign_add_item(campaign, type);
+    if (campaign->cursor_item) {
+        /* C+0x150cd skips vacant records only. Incapacitated members retain their packs. */
+        for (unsigned i = 0; i < campaign_size(campaign); ++i) {
+            for (unsigned slot = 0; slot < PACK_SLOTS; ++slot) {
+                if (campaign->party[i].inventory[slot] != -1) continue;
+                campaign_set_item(&campaign->party[i], slot, (int)type, false);
+                return true;
+            }
+        }
+        return false;
+    }
     campaign->cursor_item = type+1;
     campaign->cursor_identified = false;
     return true;
@@ -261,7 +367,7 @@ void campaign_set_item(CampaignMember *member, unsigned slot, int type, bool ide
 }
 
 bool campaign_stow_member(Campaign *campaign, unsigned member, unsigned type, bool identified) {
-    if (type > INT16_MAX || member >= CAMPAIGN_PARTY || campaign->party[member].hp <= 0) return false;
+    if (type > INT16_MAX || member >= campaign_size(campaign) || campaign->party[member].hp <= 0) return false;
     for (unsigned slot = 0; slot < PACK_SLOTS; ++slot) {
         if (campaign->party[member].inventory[slot] != -1) continue;
         campaign_set_item(&campaign->party[member], slot, (int)type, identified);
@@ -271,7 +377,7 @@ bool campaign_stow_member(Campaign *campaign, unsigned member, unsigned type, bo
 }
 
 bool campaign_stow_item(Campaign *campaign, unsigned type, bool identified) {
-    for (unsigned member = 0; member < CAMPAIGN_PARTY; ++member) {
+    for (unsigned member = 0; member < campaign_size(campaign); ++member) {
         if (campaign_stow_member(campaign, member, type, identified)) return true;
     }
     return false;
@@ -310,6 +416,10 @@ static unsigned consumable_flag(int item) {
     return 0;
 }
 
+static bool healing_potion(int item) {
+    return item == 60 || item == 63;
+}
+
 static bool slot_accepts(const GameData *game, const CampaignMember *member, unsigned slot, int type) {
     if (type == -1) return true;
     const uint8_t *item = campaign_item(game, (unsigned)type);
@@ -320,7 +430,8 @@ static bool slot_accepts(const GameData *game, const CampaignMember *member, uns
     switch (slot) {
     case ACCESSORY_LEFT: case ACCESSORY_RIGHT: return category == 5;
     case HAND_RIGHT: case HAND_LEFT:
-        return category == 2 || (category >= 9 && category <= 11) || type == 0x30 || consumable_flag(type)
+        return category == 2 || (category >= 9 && category <= 11) || type == 0x30 || type == 73 || type == 53 || type == 115 || type == 121
+            || consumable_flag(type) || healing_potion(type)
             || (category == 1 && (slot == HAND_LEFT || !campaign_belt_container((unsigned)type)));
     case BODY_ARMOR:
         if (category == 8) return true;
@@ -350,8 +461,15 @@ bool campaign_cursor_exchange(const GameData *game, CampaignMember *member, unsi
 }
 
 bool campaign_exchange_held(Campaign *campaign, const GameData *game, unsigned member, unsigned slot) {
-    if (!campaign->cursor_item || member >= CAMPAIGN_PARTY) return false;
+    if (!campaign->cursor_item || member >= campaign_size(campaign)) return false;
     int item = (int)campaign->cursor_item-1;
+    /* C+0x11857 consumes the page without replacing the tome. */
+    if (slot < CAMPAIGN_SLOTS && tome_join(item,campaign->party[member].inventory[slot])) {
+        campaign_set_flag(campaign,(unsigned)item-97);
+        campaign->cursor_item = 0;
+        campaign->cursor_identified = false;
+        return true;
+    }
     if (!campaign_cursor_exchange(game, &campaign->party[member], slot, &item, &campaign->cursor_identified))
         return false;
     campaign->cursor_item = (unsigned)(item+1);
@@ -359,26 +477,42 @@ bool campaign_exchange_held(Campaign *campaign, const GameData *game, unsigned m
 }
 
 bool campaign_can_use_equipped(const Campaign *campaign, unsigned member, unsigned slot) {
-    if (member >= CAMPAIGN_PARTY || (slot != HAND_LEFT && slot != HAND_RIGHT)) return false;
+    if (member >= campaign_size(campaign) || (slot != HAND_LEFT && slot != HAND_RIGHT)) return false;
     const CampaignMember *pc = &campaign->party[member];
-    return pc->hp > 0 && consumable_flag(pc->inventory[slot]);
+    int item = pc->inventory[slot];
+    return pc->hp > 0 && pc->hand_ready[slot-HAND_RIGHT] <= campaign->combat_tick
+        && (consumable_flag(item) || healing_potion(item));
 }
 
-bool campaign_use_equipped(Campaign *campaign, unsigned member, unsigned slot) {
-    if (!campaign_can_use_equipped(campaign, member, slot)) return false;
+CampaignUse campaign_use_equipped(Campaign *campaign, unsigned member, unsigned slot) {
+    if (!campaign_can_use_equipped(campaign, member, slot)) return USE_UNAVAILABLE;
     CampaignMember *pc = &campaign->party[member];
-    unsigned flag = consumable_flag(pc->inventory[slot]);
+    int item = pc->inventory[slot];
+    if (healing_potion(item)) {
+        /* C+0x271be and C+0x271e6 roll before the full-health check at
+           C+0x25d3f. Only a consumed dose starts the ten-tick hand delay. */
+        int amount = item == 60 ? campaign_roll(campaign, 3, 8, 3, 0)
+                                : campaign_roll(campaign, 2, 4, 2, 0);
+        int missing = pc->max_hp-pc->hp;
+        if (missing <= 0) return USE_FULL_HP;
+        pc->hp += amount < missing ? amount : missing;
+        pc->hand_ready[slot-HAND_RIGHT] = campaign->combat_tick+10;
+    } else campaign_set_flag(campaign, consumable_flag(item));
     campaign_set_item(pc, slot, -1, false);
-    campaign_set_flag(campaign, flag);
-    return true;
+    return USE_CONSUMED;
 }
 
 bool campaign_move_item(Campaign *campaign, const GameData *game,
                         unsigned from_member, unsigned from_slot, unsigned to_member, unsigned to_slot) {
-    if (from_member >= CAMPAIGN_PARTY || to_member >= CAMPAIGN_PARTY
+    if (from_member >= campaign_size(campaign) || to_member >= campaign_size(campaign)
         || from_slot >= CAMPAIGN_SLOTS || to_slot >= CAMPAIGN_SLOTS) return false;
     CampaignMember *source = &campaign->party[from_member], *dest = &campaign->party[to_member];
     int item = source->inventory[from_slot], other = dest->inventory[to_slot];
+    if (tome_join(item,other)) {
+        campaign_set_item(source,from_slot,-1,false);
+        campaign_set_flag(campaign,(unsigned)item-97);
+        return true;
+    }
     if (!campaign_item_movable(item) || (other >= 0 && !campaign_item_movable(other))
         || !slot_accepts(game, dest, to_slot, item)
         || !slot_accepts(game, source, from_slot, other)) return false;
@@ -456,7 +590,7 @@ int campaign_armor_class(const GameData *game, const CampaignMember *member) {
 
 int campaign_camp_container(const Campaign *campaign, const GameData *game, unsigned container) {
     if (!campaign->camp_contents_available || container >= CAMP_CONTAINERS) return -1;
-    for (unsigned member = 0; member < CAMPAIGN_PARTY; ++member) {
+    for (unsigned member = 0; member < campaign_size(campaign); ++member) {
         const CampaignMember *pc = &campaign->party[member];
         if (pc->hp <= 0) continue;
         for (unsigned slot = 0; slot < CAMPAIGN_SLOTS; ++slot) {
@@ -478,7 +612,7 @@ bool campaign_ready(const Campaign *campaign) {
 
 void campaign_finish(Campaign *campaign) {
     /* The original arrival removes three items and retains the parchment. */
-    for (unsigned member = 0; member < CAMPAIGN_PARTY; ++member)
+    for (unsigned member = 0; member < campaign_size(campaign); ++member)
         for (unsigned slot = 0; slot < CAMPAIGN_SLOTS; ++slot) {
             int item = campaign->party[member].inventory[slot];
             if (item == 0x74 || item == 0x87 || item == 0x88)
@@ -497,7 +631,9 @@ void campaign_advance_time(Campaign *campaign, double seconds) {
 }
 
 bool campaign_party_alive(const Campaign *campaign) {
-    return campaign->party[0].hp > 0 || campaign->party[1].hp > 0;
+    for (unsigned i = 0; i < campaign_size(campaign); ++i)
+        if (campaign->party[i].hp > 0) return true;
+    return false;
 }
 
 unsigned campaign_thac0(const CampaignMember *member) {
@@ -536,12 +672,14 @@ static unsigned advance_member(const GameData *game, Campaign *campaign, Campaig
 
 unsigned campaign_award_experience(Campaign *campaign, const GameData *game, unsigned type) {
     const uint8_t *npc = campaign_npc(game, type);
-    unsigned living = (campaign->party[0].hp > 0) + (campaign->party[1].hp > 0);
+    unsigned living = 0;
+    for (unsigned i = 0; i < campaign_size(campaign); ++i)
+        living += campaign->party[i].hp > 0;
     if (!npc || !living) return 0;
     /* C+0xdda4 rounds first across eligible characters, then across classes. */
     unsigned amount = (word(npc+0x23)+living/2)/living;
     unsigned updates = 0;
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
+    for (unsigned i = 0; i < campaign_size(campaign); ++i) {
         CampaignMember *member = &campaign->party[i];
         if (member->hp <= 0) continue;
         unsigned classes = (member->levels[0] != 0) + (member->levels[1] != 0) + (member->levels[2] != 0);
@@ -553,12 +691,24 @@ unsigned campaign_award_experience(Campaign *campaign, const GameData *game, uns
     return updates;
 }
 
+bool campaign_swap_slots(Campaign *campaign, unsigned first, unsigned second) {
+    unsigned size = campaign_size(campaign);
+    if (first >= size || second >= size || first == second) return false;
+    /* C+0x12524 exchanges whole records. Follow the acting hand by owner. */
+    CampaignMember saved = campaign->party[first];
+    campaign->party[first] = campaign->party[second];
+    campaign->party[second] = saved;
+    uint8_t id = campaign->companion[first];
+    campaign->companion[first] = campaign->companion[second];
+    campaign->companion[second] = id;
+    unsigned current = campaign->next_hand/PARTY_HANDS;
+    if (current == first || current == second)
+        campaign->next_hand = (current == first ? second : first)*PARTY_HANDS + campaign->next_hand%PARTY_HANDS;
+    return true;
+}
+
 void campaign_swap_members(Campaign *campaign) {
-    /* C+0x12524 exchanges the full two character records. */
-    CampaignMember first = campaign->party[0];
-    campaign->party[0] = campaign->party[1];
-    campaign->party[1] = first;
-    campaign->next_hand ^= PARTY_HANDS;
+    campaign_swap_slots(campaign,0,1);
 }
 
 unsigned campaign_save_target(const GameData *game, const CampaignMember *member, CampaignSave kind) {
@@ -571,7 +721,7 @@ unsigned campaign_save_target(const GameData *game, const CampaignMember *member
 
 static void advance_spell_ticks(Campaign *campaign, uint64_t ticks) {
     campaign->combat_tick += ticks;
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i)
+    for (unsigned i = 0; i < campaign_size(campaign); ++i)
         if (campaign->party[i].blur_until <= campaign->combat_tick) campaign->party[i].blur_until = 0;
 }
 
@@ -596,7 +746,7 @@ CampaignHand campaign_hand(const GameData *game, const CampaignMember *member, u
 }
 
 bool campaign_attack_ready(const Campaign *campaign, const GameData *game) {
-    for (unsigned member = 0; member < CAMPAIGN_PARTY; ++member)
+    for (unsigned member = 0; member < campaign_size(campaign); ++member)
         for (unsigned hand = 0; hand < PARTY_HANDS; ++hand)
             if (campaign->party[member].hand_ready[hand] <= campaign->combat_tick
                 && campaign_hand(game, &campaign->party[member], hand).usable) return true;
@@ -614,17 +764,28 @@ static bool physical_hit(int roll, int target) {
 }
 
 CampaignAttack campaign_attack(Campaign *campaign, const GameData *game, unsigned type, int selected_hand) {
-    enum { HANDS = CAMPAIGN_PARTY*PARTY_HANDS };
+    return campaign_attack_from(campaign,game,type,selected_hand,false);
+}
+
+CampaignAttack campaign_attack_from(Campaign *campaign, const GameData *game, unsigned type,
+                                    int selected_hand, bool indoor) {
+    int hands = (int)campaign_size(campaign)*PARTY_HANDS;
     const uint8_t *npc = campaign_npc(game, type);
     CampaignAttack outcome = {0};
-    if (!npc || selected_hand < ATTACK_AUTO || selected_hand >= HANDS) return outcome;
+    if (!npc || selected_hand < ATTACK_AUTO || selected_hand >= hands) return outcome;
     unsigned first = selected_hand == ATTACK_AUTO ? campaign->next_hand : (unsigned)selected_hand;
-    unsigned attempts = selected_hand == ATTACK_AUTO ? HANDS : 1;
+    unsigned attempts = selected_hand == ATTACK_AUTO ? (unsigned)hands : 1;
     for (unsigned i = 0; i < attempts; ++i) {
-        unsigned index = (first+i)%HANDS, hand = index%PARTY_HANDS;
+        unsigned index = (first+i)%(unsigned)hands, hand = index%PARTY_HANDS;
         CampaignMember *member = &campaign->party[index/PARTY_HANDS];
         CampaignHand weapon = campaign_hand(game, member, hand);
         if (!weapon.usable) continue;
+        /* CODE.2+e621: indoors, the rear row needs reach. This is an
+           attack predicate, not a restriction on potions or equipment. */
+        if (indoor && index/PARTY_HANDS >= 2) {
+            const uint8_t *item = campaign_item(game,(unsigned)member->inventory[HAND_RIGHT+hand]);
+            if (!item || (item[0x35] & 3) != 2) continue;
+        }
         outcome.member = index/PARTY_HANDS;
         outcome.hand = hand;
         if (member->hand_ready[hand] > campaign->combat_tick) {
@@ -632,7 +793,7 @@ CampaignAttack campaign_attack(Campaign *campaign, const GameData *game, unsigne
             continue;
         }
         member->hand_ready[hand] = campaign->combat_tick+weapon.recovery;
-        campaign->next_hand = (index+1)%HANDS;
+        campaign->next_hand = (index+1)%(unsigned)hands;
         int roll = campaign_roll(campaign, 1, 20, 0, 0);
         outcome.status = ATTACK_MISS;
         if (physical_hit(roll, campaign_hit_target(game, member, weapon, signed_byte(npc[0x21])))) {
@@ -659,11 +820,33 @@ int campaign_enemy_hit_target(const GameData *game, const CampaignMember *member
 }
 
 int campaign_enemy_strike(Campaign *campaign, const GameData *game, int type) {
+    return campaign_strike_at(campaign,game,type,true,0);
+}
+
+/* C+d658 and D+687e. Use the saved simulation RNG rather than reseeding
+   with the wall clock on every strike. */
+int campaign_target(Campaign *campaign, bool indoor, unsigned sector) {
+    sector &= 7;
+    unsigned count = campaign_size(campaign);
+    unsigned first = sector & 1 ? (sector > 4) : (unsigned)campaign_roll(campaign,1,2,0,0)-1;
+    if (indoor && campaign->party[0].hp <= 0 && campaign->party[1].hp <= 0) first += 2;
+    for (unsigned i = 0; i < (indoor ? 2u : 4u); ++i) {
+        unsigned index = indoor ? (first ^ i) : ((first+4-i) & 3);
+        if (index < count && campaign->party[index].hp > 0) return (int)index;
+    }
+    return -1;
+}
+
+int campaign_strike_at(Campaign *campaign, const GameData *game, int type, bool indoor, unsigned sector) {
     const uint8_t *npc = campaign_npc(game, (unsigned)type);
     if (!npc || !campaign_party_alive(campaign)) return 0;
-    /* Target a living front member and use their current equipped defenses. */
-    unsigned member = campaign->party[0].hp > 0 && campaign->party[1].hp > 0
-        ? (unsigned)(campaign_roll(campaign, 1, 2, 0, 0) - 1) : campaign->party[0].hp <= 0;
+    int member;
+    if (campaign_size(campaign) == CAMPAIGN_FOUNDERS) {
+        /* Retain the accepted two-hero random stream. */
+        member = campaign->party[0].hp > 0 && campaign->party[1].hp > 0
+            ? campaign_roll(campaign,1,2,0,0)-1 : campaign->party[0].hp <= 0;
+    } else member = campaign_target(campaign,indoor,sector);
+    if (member < 0) return 0;
     CampaignMember *pc = &campaign->party[member];
     int roll = campaign_roll(campaign, 1, 20, 0, 0);
     if (!physical_hit(roll, campaign_enemy_hit_target(game, pc, npc))) return 0;
@@ -715,7 +898,7 @@ unsigned campaign_spell_planned(const GameData *game, const CampaignMember *memb
 
 bool campaign_spell_supported(unsigned spell) {
     return spell == SPELL_ARMOR || spell == SPELL_MAGIC_MISSILE || spell == SPELL_BLUR
-        || spell == SPELL_CURE_LIGHT;
+        || spell == SPELL_CURE_LIGHT || spell == SPELL_CURE_SERIOUS || spell == SPELL_CURE_CRITICAL;
 }
 
 bool campaign_plan_spell(const GameData *game, CampaignMember *member, unsigned spell, int change) {
@@ -732,7 +915,7 @@ bool campaign_plan_spell(const GameData *game, CampaignMember *member, unsigned 
 }
 
 CampaignCast campaign_spell_status(const GameData *game, const Campaign *campaign, unsigned caster, unsigned spell) {
-    if (caster >= CAMPAIGN_PARTY || !campaign_spell_supported(spell)) return CAST_UNAVAILABLE;
+    if (caster >= campaign_size(campaign) || !campaign_spell_supported(spell)) return CAST_UNAVAILABLE;
     const CampaignMember *member = &campaign->party[caster];
     unsigned book = spell/SPELLS_PER_BOOK, index = spell%SPELLS_PER_BOOK;
     if (member->hp <= 0 || !campaign_spell_slots(game, member, book, index/SPELLS_PER_TIER))
@@ -757,7 +940,7 @@ CampaignCast campaign_cast_spell(Campaign *campaign, const GameData *game, unsig
         if (!result->immune)
             result->amount = campaign_roll(campaign, 1, 4, 0, 0)*(int)class_level(&campaign->party[caster], 4);
     } else {
-        if (target < 0 || target >= CAMPAIGN_PARTY || campaign->party[target].hp <= 0)
+        if (target < 0 || (unsigned)target >= campaign_size(campaign) || campaign->party[target].hp <= 0)
             return CAST_INVALID_TARGET;
         CampaignMember *member = &campaign->party[target];
         if (spell == SPELL_ARMOR) {
@@ -769,7 +952,11 @@ CampaignCast campaign_cast_spell(Campaign *campaign, const GameData *game, unsig
             member->blur_until = campaign->combat_tick+duration;
             result->amount = (int)duration;
         } else {
-            int amount = campaign_roll(campaign, 1, 8, 0, 0);
+            /* Ordinary cure paths at C+0xa011, C+0xa082 and C+0xa0e7.
+               Even a full-health target consumes the original dice rolls. */
+            unsigned dice = spell == SPELL_CURE_SERIOUS ? 2 : spell == SPELL_CURE_CRITICAL ? 3 : 1;
+            int bonus = spell == SPELL_CURE_SERIOUS ? 1 : spell == SPELL_CURE_CRITICAL ? 3 : 0;
+            int amount = campaign_roll(campaign, dice, 8, 0, bonus);
             int lost = member->max_hp-member->hp;
             result->amount = amount < lost ? amount : lost;
             member->hp += result->amount;
@@ -782,7 +969,7 @@ CampaignCast campaign_cast_spell(Campaign *campaign, const GameData *game, unsig
 
 unsigned campaign_spell_rest_minutes(const Campaign *campaign) {
     unsigned minutes = 0;
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
+    for (unsigned i = 0; i < campaign_size(campaign); ++i) {
         const CampaignMember *member = &campaign->party[i];
         if (member->hp <= 0) continue;
         unsigned mage_minutes = 0;
@@ -791,8 +978,16 @@ unsigned campaign_spell_rest_minutes(const Campaign *campaign) {
             unsigned priest = member->spellbook[SPELL_PRIEST][spell];
             /* The priest's strict >720 gate is visited in ten-minute batches. */
             if ((priest & 15) != 15 && (priest & 15) > (priest >> 4) && minutes < 730) minutes = 730;
-            if ((mage & 15) != 15 && (mage & 15) > (mage >> 4))
-                mage_minutes += 10*(spell/SPELLS_PER_TIER+1)*((mage & 15)-(mage >> 4));
+            if ((mage & 15) != 15 && (mage & 15) > (mage >> 4)) {
+                /* C+0x4a3b and C+0x4d07 defer the first copy until minute
+                   480. That copy resets this mage's timer at C+0x4f37. */
+                unsigned copies = (mage & 15)-(mage >> 4);
+                if (!mage_minutes) {
+                    mage_minutes = 480;
+                    --copies;
+                }
+                mage_minutes += 10*(spell/SPELLS_PER_TIER+1)*copies;
+            }
         }
         if (mage_minutes > minutes) minutes = mage_minutes;
     }
@@ -801,7 +996,7 @@ unsigned campaign_spell_rest_minutes(const Campaign *campaign) {
 
 unsigned campaign_rest_spells(Campaign *campaign, unsigned minutes) {
     unsigned restored = 0;
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
+    for (unsigned i = 0; i < campaign_size(campaign); ++i) {
         CampaignMember *member = &campaign->party[i];
         if (member->hp <= 0) continue;
         unsigned mage_minutes = minutes;
@@ -923,6 +1118,20 @@ static void refresh_cleric(const GameData *game, CampaignMember *member, unsigne
     }
 }
 
+bool campaign_template(const GameData *game, unsigned id, CampaignMember *out) {
+    CampaignMember pc = {0};
+    if (!game || !out || id >= PARTY_TEMPLATES || !import_record(game,game->original.roster[id],&pc)
+        || !pc.name[0] || pc.portrait_offset < 0) return false;
+    /* C+0x148f0 initializes the assigned copy. The template is immutable. */
+    pc.identified = 0;
+    for (unsigned i = 0; i < PARTY_CLASSES; ++i) {
+        if (pc.classes[i] == 3) refresh_cleric(game,&pc,pc.levels[i]);
+        if (pc.classes[i] == 4) campaign_set_item(&pc,0,166,false);
+    }
+    *out = pc;
+    return true;
+}
+
 static unsigned advance_member(const GameData *game, Campaign *campaign, CampaignMember *member,
                                unsigned classes, unsigned share) {
     unsigned changes = 0;
@@ -1005,10 +1214,120 @@ void campaign_creation_adjust(const GameData *game, CampaignMember *member, unsi
     constrain_creation(game, member);
 }
 
+/* Original roster index, independent of the current formation, display
+   name, HP and portrait. Only these speakers have verified native scripts. */
+bool campaign_supported_companion(unsigned id) {
+    return id == 8 || id == 9 || id == 1 || id == 5 || id == 2;
+}
+
+unsigned campaign_decline_flag(unsigned id) {
+    /* The original marks even a living dismissed template 2 with 17. */
+    return id == 1 ? 28 : id == 9 ? 14 : id == 2 ? 17 : 0;
+}
+
+bool campaign_recruit_available(const Campaign *campaign, unsigned id) {
+    if (!campaign_supported_companion(id)) return false;
+    if (id == 2 && (!campaign_flag(campaign,48) || campaign_flag(campaign,65))) return false;
+    if (campaign_flag(campaign,4+id) || campaign_flag(campaign,15+id)
+        || (campaign_decline_flag(id) && campaign_flag(campaign,campaign_decline_flag(id)))) return false;
+    for (unsigned i = 0; i < PARTY_CAPACITY; ++i)
+        if (campaign->companion[i] == id+1) return false;
+    return true;
+}
+
+/* C+14adc, C+14e9c and C+2d234. The inactive record owns no items.
+   Replacement transfers pack contents first. A forced departure drops
+   everything transferable on the destination map. */
+static void retire(Campaign *draft, unsigned slot, CampaignMember *incoming, PartyTransfer *transfer) {
+    unsigned id = draft->companion[slot]-1;
+    CampaignMember *outgoing = &draft->party[slot];
+    unsigned free_slot = 0;
+    for (unsigned i = 0; i < CAMPAIGN_SLOTS; ++i) {
+        int item = outgoing->inventory[i];
+        bool known = (outgoing->identified & (1u << i)) != 0;
+        campaign_set_item(outgoing,i,-1,false);
+        if (item == -1 || item == 166) continue;
+        if (incoming && i < PACK_SLOTS) {
+            while (free_slot < PACK_SLOTS && incoming->inventory[free_slot] != -1) ++free_slot;
+            if (free_slot < PACK_SLOTS) {
+                campaign_set_item(incoming,free_slot++,item,known);
+                continue;
+            }
+        }
+        transfer->items[transfer->count] = (unsigned)item;
+        transfer->identified[transfer->count++] = known;
+    }
+    outgoing->identified = outgoing->spell_armor = 0;
+    outgoing->hand_ready[0] = outgoing->hand_ready[1] = outgoing->blur_until = 0;
+    draft->departed[id] = *outgoing;
+    draft->departed_mask |= 1u << id;
+    campaign_clear_flag(draft,4+id);
+    if (incoming) {
+        if (outgoing->hp <= 0) campaign_set_flag(draft,15+id);
+        if (campaign_decline_flag(id)) campaign_set_flag(draft,campaign_decline_flag(id));
+    }
+}
+
+bool campaign_join(Campaign *draft, const GameData *game, unsigned id, unsigned replace, PartyTransfer *transfer) {
+    if (!draft || !game || !transfer || !draft->active || !draft->arrived
+        || !campaign_recruit_available(draft,id)) return false;
+    unsigned count = campaign_size(draft), slot = count;
+    if (count == PARTY_CAPACITY) {
+        if (replace >= count || !draft->companion[replace]
+            || draft->party[replace].portrait_offset >= 2*PORTRAIT_SEX_STRIDE
+            || draft->companion[replace] > PARTY_TEMPLATES) return false;
+        slot = replace;
+    } else if (replace != PARTY_CAPACITY) return false;
+    CampaignMember incoming;
+    if (!campaign_template(game,id,&incoming)) return false;
+    if (draft->departed_mask & (1u << id)) {
+        const CampaignMember *stored = &draft->departed[id];
+        if (memcmp(stored->name,incoming.name,sizeof(incoming.name)) || stored->identified) return false;
+        for (unsigned i = 0; i < CAMPAIGN_SLOTS; ++i)
+            if (stored->inventory[i] != -1) return false;
+        incoming = *stored;
+        if (has_class(&incoming,4)) campaign_set_item(&incoming,0,166,false);
+    }
+    Campaign next = *draft;
+    PartyTransfer result = {.slot = slot};
+    if (slot < count) retire(&next,slot,&incoming,&result);
+    next.departed_mask &= ~(1u << id);
+    next.departed[id] = (CampaignMember){0};
+    next.party[slot] = incoming;
+    next.companion[slot] = (uint8_t)(id+1);
+    campaign_set_flag(&next,4+id);
+    unsigned coins;
+    if (!campaign_coin_offer(&next,game,&coins) || !campaign_party_alive(&next)) return false;
+    *draft = next;
+    *transfer = result;
+    return true;
+}
+
+bool campaign_leave_maze(Campaign *draft, PartyTransfer *transfer) {
+    if (!draft || !transfer || !campaign_flag(draft,12)) return false;
+    unsigned count = campaign_size(draft), slot = 0;
+    while (slot < count && draft->companion[slot] != 9) ++slot;
+    if (slot == count || (draft->departed_mask & (1u << 8))) return false;
+    *transfer = (PartyTransfer){.slot = slot};
+    retire(draft,slot,NULL,transfer);
+    /* Keep the native list dense. Move the entire record and controller
+       reference together, never transferring inventories between identities. */
+    unsigned last = count-1;
+    if (slot != last) {
+        draft->party[slot] = draft->party[last];
+        draft->companion[slot] = draft->companion[last];
+    }
+    draft->party[last] = (CampaignMember){0};
+    draft->companion[last] = 0;
+    if (draft->next_hand/PARTY_HANDS == slot) draft->next_hand = 0;
+    else if (draft->next_hand/PARTY_HANDS == last) draft->next_hand = slot*PARTY_HANDS + draft->next_hand%PARTY_HANDS;
+    return true;
+}
+
 bool campaign_begin_fresh(Campaign *campaign, GameData *game,
-                          const CampaignMember party[CAMPAIGN_PARTY], uint32_t seed) {
+                          const CampaignMember party[CAMPAIGN_FOUNDERS], uint32_t seed) {
     Campaign next = {.active = true, .random = seed, .hour = 14};
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
+    for (unsigned i = 0; i < CAMPAIGN_FOUNDERS; ++i) {
         next.party[i] = party[i];
         const CampaignMember *member = &next.party[i];
         bool valid_class = false;

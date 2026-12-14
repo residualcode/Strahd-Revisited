@@ -4,6 +4,8 @@
 #include "npc.h"
 #include "world_state.h"
 
+/* Versions 1 and 2 have exactly two 294-byte records in the prefix. */
+enum { SAVE_LEGACY_MEMBERS = 2 };
 enum { SAVE_SLOTS = 6, SAVE_PATH_SIZE = 4096, SAVE_MAX_DROPS = 4096 };
 
 typedef struct { unsigned area; GdPlacement placement; } DroppedItem;
@@ -30,8 +32,8 @@ typedef enum {
 
 typedef struct {
     SaveResult status;
-    unsigned level, hour;
-    char names[CAMPAIGN_PARTY][17];
+    unsigned level, hour, count;
+    char names[PARTY_CAPACITY][17];
 } SaveSlot;
 
 bool developer_path(char path[SAVE_PATH_SIZE], bool child);

@@ -19,6 +19,8 @@ typedef struct {
 } IntroStep;
 
 typedef struct {
+    /* Ten external CODE.2 roster records, kept separate from SAVE01. */
+    uint8_t roster[10][0x248];
     OriginalRegion classic_buttons[7], classic_steering[8];
     OriginalSwitchBounds switch_bounds[17];
     uint8_t map_palettes[32], daylight[24], solid_sky[11];
@@ -36,6 +38,7 @@ typedef struct {
     OriginalPosition title_positions[9], title_entrance[4];
     int title_option_edges[5];
     IntroStep intro_steps[7];
+    uint8_t credit_underline[192];
     OriginalPosition cards[15], hud_trim[12];
     uint8_t deal[10];
     OriginalRolandMessage roland_setup[4];

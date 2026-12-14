@@ -14,9 +14,14 @@ enum {
     HUD_METER_X = 48
 };
 
+/* CODE.2 +1f4bc places the second pair to the right of the motion controls. */
+static inline unsigned hud_party_offset(unsigned slot) {
+    return 211*(slot/2) + HUD_PARTY_SPACING*(slot%2);
+}
+
 typedef struct {
     uint8_t *frame[2];
-    uint8_t *portraits[CAMPAIGN_PARTY];
+    uint8_t *portraits[PARTY_CAPACITY];
     unsigned theme;
 } Hud;
 
@@ -40,7 +45,7 @@ bool hud_classic_item(InventoryArt *art, GameData *game, uint32_t *frame, unsign
 bool hud_inventory_cursor(InventoryArt *art, GameData *game, uint32_t *frame, unsigned palette,
                           unsigned type, int x, int y);
 void inventory_draw_art(InventoryArt *art, GameData *game, const Campaign *campaign,
-                        uint32_t *frame, unsigned stride, const uint32_t *palette, unsigned sheets);
+                        uint32_t *frame, unsigned stride, const uint32_t *palette, unsigned sheets, unsigned first);
 InventoryRect inventory_slot_rect(const CampaignMember *member, unsigned slot);
 int inventory_slot_at(const CampaignMember *member, int x, int y);
 

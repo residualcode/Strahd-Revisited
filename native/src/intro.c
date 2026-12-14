@@ -269,6 +269,8 @@ IntroExit intro_poll(SDL_Window *window, Audio *audio) {
     return INTRO_COMPLETE;
 }
 
+#include "ending_credits.h"
+
 static IntroExit play(GameData *game, Audio *audio, SDL_Window *window, SDL_Renderer *renderer,
                       bool offscreen, bool menu_handover, bool replay, unsigned movie) {
     SDL_Texture *texture = renderer ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,

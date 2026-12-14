@@ -1,5 +1,6 @@
 #include "classic_input.h"
 #include "profile.h"
+#include "hud.h"
 
 #include <stdlib.h>
 #include <math.h>
@@ -24,13 +25,17 @@ static ClassicHit motion(const OriginalRegion *region) {
 }
 
 ClassicHit classic_hud_hit(const GameData *game, int x, int y) {
+    return classic_party_hit(game, x, y, CAMPAIGN_FOUNDERS);
+}
+
+ClassicHit classic_party_hit(const GameData *game, int x, int y, unsigned members) {
     if (x >= 32 && x <= 287 && y >= 4 && y <= 259) return (ClassicHit){.action = CLASSIC_WORLD};
     const OriginalRegion *buttons = game->original.classic_buttons;
     for (unsigned i = 0; i < sizeof(game->original.classic_buttons)/sizeof(*buttons); ++i)
         if (inside(&buttons[i], x, y)) return motion(&buttons[i]);
-    /* Only the two supported party records have interactive controls. */
-    for (int member = 0; member < 2; ++member) {
-        int column = x-4-53*member;
+    /* C+0x229cc, D+0xd684. Inactive columns receive no clicks. */
+    for (unsigned member = 0; member < members && member < PARTY_CAPACITY; ++member) {
+        int column = x-HUD_PORTRAIT_X-(int)hud_party_offset(member);
         if (y >= 312 && y <= 391 && column >= 0 && column <= 47)
             return (ClassicHit){.action = CLASSIC_PORTRAIT, .member = member};
         if (y < 276 || y > 307) continue;

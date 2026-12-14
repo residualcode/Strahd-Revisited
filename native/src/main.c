@@ -1,5 +1,6 @@
 /* Native exploration milestone. Original game assets are read at runtime.
    This is an engine prototype, not a complete game or an emulator wrapper. */
+#include "area_trap.h"
 #include "game_data.h"
 #include "world_state.h"
 #include "door_geometry.h"
@@ -49,7 +50,8 @@
 enum { SKY_WIDTH = 1280, SKY_HEIGHT = 128 };
 enum { BRIGAND_LEVEL = 25, BRIGAND_TYPE = 24, BRIGAND_MET = 0x3b, BRIGAND_DIALOGUE = 1 };
 enum { VISTANI_ROAD_LEVEL = 25, VISTANI_ROAD_TYPE = 36, VISTANI_ROAD_DIALOGUE = 2,
-       VISTANI_TAVERN_LEVEL = 20, VISTANI_TAVERN_TYPE = 66, VISTANI_TAVERN_DIALOGUE = 32 };
+       VISTANI_TAVERN_LEVEL = 20, VISTANI_TAVERN_TYPE = 66, VISTANI_TAVERN_DIALOGUE = 32,
+       HOUSE_DIALOGUE = 20, HOUSE_TRANSFER_FLAG = 38 };
 
 typedef struct { uint8_t *pixels; unsigned width, height; } Wall;
 typedef struct { int x, y, w, h; } Viewport;
@@ -70,7 +72,7 @@ typedef struct {
     Campaign draft;
     unsigned member, race;
     CreationClass profession;
-    bool accepted[CAMPAIGN_PARTY];
+    bool accepted[CAMPAIGN_FOUNDERS];
     char name[17];
     Wall backgrounds[2][2];
     Wall cards[62];
@@ -82,7 +84,7 @@ typedef struct {
 } CharacterCreation;
 
 typedef struct {
-    CampaignMember party[CAMPAIGN_PARTY];
+    CampaignMember party[PARTY_CAPACITY];
     int item;
     bool active, identified;
 } ClassicItems;
@@ -137,6 +139,7 @@ typedef struct {
     DroppedItem *dropped_items;
     unsigned dropped_count;
     NpcWorld npcs;
+    AreaTrap trap;
     NpcActor opening_pose;
     AnimationClock opening_clock;
     AnimationClock *animation;
@@ -144,12 +147,15 @@ typedef struct {
     struct {
         uint8_t *panel[4], *portrait, *glyphs;
         uint8_t widths[128], key;
-        unsigned portrait_id;
+        unsigned portrait_id, tome_frame;
+        uint64_t tome_start;
         unsigned font_id;
         float pointer_x, pointer_y;
         bool tried_panel;
     } talk;
     unsigned dialogue_speaker, dialogue_level;
+    Dialogue joining_reply; /* Resume the verified response after the departing member speaks. */
+    unsigned replacement_choice, replacement_slot; /* One-based, zero if none. */
     unsigned pending_cinematic; /* Cinematic ID plus one, or zero. */
     bool scene_enabled, inventory_open, hide_original_entities, invert_mouse_y, no_hud;
     unsigned inventory_slot, open_container;
@@ -169,6 +175,12 @@ typedef struct {
 
 static void capture(App *a, SDL_Window *window, bool enabled);
 static int classic_item_type(const App *a, unsigned target);
+static bool ending_ready(const App *a, unsigned member, unsigned slot);
+
+static bool quest_hand(const App *a, const CampaignMember *pc, unsigned slot) {
+    int type = pc->inventory[slot];
+    return type == 53 || type == 73 || type == 121 || (type == 115 && a->level == 29);
+}
 
 static void classic_cancel_items(App *a) {
     a->classic_pointer.item = 0;
@@ -176,7 +188,7 @@ static void classic_cancel_items(App *a) {
 }
 
 static void classic_apply_items(Campaign *party, const ClassicItems *items) {
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
+    for (unsigned i = 0; i < campaign_size(party); ++i) {
         CampaignMember *member = &party->party[i];
         memcpy(member->inventory, items->party[i].inventory, sizeof(member->inventory));
         member->identified = items->party[i].identified;
@@ -285,7 +297,7 @@ static bool blocked(const App *a, int x, int y) {
     return material(a, x, y) != 0;
 }
 
-static bool map_walkable(const GdMap *map, const double *open, double x, double y) {
+static bool map_walkable(const GdMap *map, const double *open, double x, double y, bool secrets) {
     const double r = PLAYER_RADIUS;
     if (!isfinite(x) || !isfinite(y) || x-r < 0 || y-r < 0 || x+r >= map->width || y+r >= map->height)
         return false;
@@ -293,14 +305,22 @@ static bool map_walkable(const GdMap *map, const double *open, double x, double 
         unsigned column = (unsigned)floor(x + ((corner & 1) ? r : -r));
         unsigned row = (unsigned)floor(y + ((corner & 2) ? r : -r));
         uint16_t cell = map->cells[row * map->width + column];
-        if (!(cell & 63)) continue;
+        /* C+0x2d92d allows the player through a concealed wall. */
+        if (!(cell & 63) || (secrets && (cell & 0x1800) == 0x0800)) continue;
         int door = gd_door_index(map, (int)column, (int)row);
         if (!(cell & 0x80) || door < 0 || !open || open[door] < 1) return false;
     }
     return true;
 }
 
-static bool walkable(const App *a, double x, double y) { return map_walkable(&a->map, a->door_open, x, y); }
+static bool secret_passage(unsigned level) {
+    return level == 0 || level == 3 || level == 4 || level == 6 || level == 9
+        || level == 12 || level == 13 || level == 14;
+}
+
+static bool walkable(const App *a, double x, double y) {
+    return map_walkable(&a->map,a->door_open,x,y,secret_passage(a->level) && a->campaign.active);
+}
 
 static void spawn(App *a) {
     double best = -1e30;
@@ -403,9 +423,81 @@ static bool add_area_drops(GdMap *map, unsigned index, const DroppedItem *items,
     return true;
 }
 
+/* Auxiliary 84 uses a persistent frame bit, unlike animated scenery. */
+static GdPlacement *cellar_hatch(GdMap *map) {
+    for (unsigned i = 0; i < map->placement_count; ++i) {
+        GdPlacement *p = &map->placements[i];
+        if (p->kind == GD_PLACEMENT_AUXILIARY && p->type_id == 84 && p->record_offset == 36486
+            && p->in_bounds && !p->hidden) return p;
+    }
+    return NULL;
+}
+
+/* Stage all owner changes, ground records and portraits before publishing
+   either side of the transfer. No borrowed map or live inventory is freed
+   on failure. */
+typedef struct {
+    Hud hud;
+    DroppedItem *drops;
+    GdPlacement *placements;
+    unsigned count, placement_count, removed;
+} RosterPlan;
+
+static void discard_roster(RosterPlan *plan) {
+    hud_free(&plan->hud);
+    free(plan->drops);
+    free(plan->placements);
+}
+
+static bool stage_roster(App *a, RosterPlan *plan, const Campaign *draft, const PartyTransfer *transfer,
+                         GdMap *map, double *open, unsigned level, double x, double y, double yaw);
+static bool key_area(unsigned level);
+static bool offer_party_notice(App *a, unsigned text, unsigned seen);
+
+static void publish_roster(App *a, RosterPlan *plan, GdMap *map, bool leaving) {
+    hud_free(&a->hud);
+    a->hud = plan->hud;
+    if (plan->placements) {
+        free(map->placements);
+        free(a->dropped_items);
+        map->placements = plan->placements;
+        map->placement_count = plan->placement_count;
+        a->dropped_items = plan->drops;
+        a->dropped_count = plan->count;
+    }
+    unsigned old_size = campaign_size(&a->campaign);
+    if (a->inventory_member == plan->removed) a->inventory_member = 0;
+    else if (leaving && a->inventory_member == old_size-1) a->inventory_member = plan->removed;
+    if (a->spell_member == plan->removed) a->spell_member = 0;
+    else if (leaving && a->spell_member == old_size-1) a->spell_member = plan->removed;
+    classic_cancel_items(a);
+    a->selected_member = a->selected_slot = a->character_sheets = a->open_container = 0;
+    a->item_selected = a->inventory_item_cursor = false;
+    a->pending_spell = a->spell_tier = 0;
+}
+
+/* C+0x2584a switches every matching original record, including both
+   records for type 42. A single shared flag controls both grant menus. */
+static void tome_actors(App *a) {
+    if (a->level != 1 || !a->campaign.active) return;
+    bool changed = campaign_flag(&a->campaign,44);
+    for (unsigned i = 0; i < a->map.placement_count; ++i) {
+        GdPlacement *p = &a->map.placements[i];
+        if (p->kind != GD_PLACEMENT_NPC) continue;
+        if (p->type_id == 41 || p->type_id == 57) p->hidden = changed;
+        if (p->type_id == 42 || p->type_id == 58) p->hidden = !changed;
+    }
+}
+
 static bool load_area_at(App *a, unsigned index, const AreaArrival *arrival, bool restoring) {
     GdMap next;
     if (!gd_load_map(&a->game, index, &next)) return false;
+    if (index == 10 && a->campaign.active && (campaign_flag(&a->campaign,194)
+        || (!restoring && a->level == 6))) {
+        GdPlacement *hatch = cellar_hatch(&next);
+        if (!hatch) { gd_free_map(&next); return false; }
+        hatch->frame_offset = 1;
+    }
     for (size_t i = 0; i < a->world.change_count; ++i)
         if (a->world.changes[i].area_id == index) apply_world_change(&next, &a->world.changes[i]);
     if (!restoring && !add_area_drops(&next, index, a->dropped_items, a->dropped_count)) {
@@ -431,19 +523,41 @@ static bool load_area_at(App *a, unsigned index, const AreaArrival *arrival, boo
     if (arrival) {
         x = arrival->x_fixed / 65536.0;
         y = arrival->y_fixed / 65536.0;
-        if (arrival->level != index || !map_walkable(&next, open, x, y)) {
+        if (arrival->level != index || !map_walkable(&next, open, x, y, secret_passage(index) && a->campaign.active)) {
             a->world.count = previous_door_count;
             free(open); gd_free_map(&next);
             snprintf(a->game.error, sizeof(a->game.error), "Invalid arrival in area %u", index);
             return false;
         }
     }
+    bool leaving = !restoring && a->campaign.active && a->level == 5 && index != 5
+        && campaign_flag(&a->campaign,12);
+    Campaign draft;
+    RosterPlan plan = {0};
+    if (leaving) {
+        /* C+2d234 places the departing member's belongings on the far side. */
+        draft = a->campaign;
+        PartyTransfer transfer;
+        char notice[sizeof(a->dialogue.text)];
+        if (!arrival || !campaign_leave_maze(&draft,&transfer)
+            || !gd_text(&a->game,763,notice,sizeof(notice))
+            || !stage_roster(a,&plan,&draft,&transfer,&next,open,index,x,y,(arrival->degrees+90)*PI/180)) {
+            a->world.count = previous_door_count;
+            free(open); gd_free_map(&next);
+            return false;
+        }
+    }
     if (a->campaign.active && index != campaign_start.level
-        && !npc_enter(&a->npcs, &a->game, &next, &a->campaign, index)) {
+        && !npc_enter(&a->npcs, &a->game, &next, leaving ? &draft : &a->campaign, index)) {
+        if (leaving) discard_roster(&plan);
         a->world.count = previous_door_count;
         free(open); gd_free_map(&next);
         snprintf(a->game.error, sizeof(a->game.error), "Cannot initialize NPC state for area %u", index);
         return false;
+    }
+    if (leaving) {
+        publish_roster(a,&plan,&next,true);
+        a->campaign = draft;
     }
     gd_free_map(&a->map);
     free(a->door_open); a->door_open = open;
@@ -474,15 +588,36 @@ static bool load_area_at(App *a, unsigned index, const AreaArrival *arrival, boo
     }
     if (a->npcs.areas && a->npcs.areas[index].initialized)
         npc_project_to_map(&a->npcs.areas[index], &a->map, index, a->x, a->y);
-    /* The three supported noncombatant departures have persistent script flags.
+    tome_actors(a);
+    if (index == 3 && a->campaign.active && campaign_flag(&a->campaign,46)) {
+        for (unsigned i = 0; i < a->map.placement_count; ++i) {
+            GdPlacement *p = &a->map.placements[i];
+            if ((p->kind == GD_PLACEMENT_NPC && p->type_id == 53)
+                || (p->kind == GD_PLACEMENT_AUXILIARY && p->type_id == 78 && p->record_offset == 8335))
+                p->hidden = true;
+        }
+    }
+    /* Supported noncombatant departures have persistent script flags.
        Keep the inert actor records intact for old saves. */
-    if (a->campaign.active && (index == 23 || index == 25)) {
+    if (a->campaign.active) {
         for (unsigned i = 0; i < a->map.placement_count; ++i) {
             GdPlacement *p = &a->map.placements[i];
             if (p->kind != GD_PLACEMENT_NPC) continue;
-            if ((index == 23 && p->type_id == 34 && campaign_flag(&a->campaign, 29))
-                || (index == 23 && p->type_id == 39 && campaign_flag(&a->campaign, 14))
-                || (index == 25 && p->type_id == 63 && campaign_flag(&a->campaign, 28))) p->hidden = true;
+            if ((index == 0 && p->type_id == 44 && (!campaign_flag(&a->campaign,48)
+                    || campaign_flag(&a->campaign,6) || campaign_flag(&a->campaign,17)))
+                || (index == 5 && p->type_id == 61 && !campaign_recruit_available(&a->campaign,8))
+                || (index == 6 && (p->type_id == 52 || p->type_id == 54) && campaign_flag(&a->campaign, 47))
+                || (index == 9 && p->type_id == 51 && campaign_flag(&a->campaign,45))
+                || (index == 23 && p->type_id == 34 && campaign_flag(&a->campaign, 29))
+                || (index == 23 && p->type_id == 39 && !campaign_recruit_available(&a->campaign,9))
+                || (index == 24 && p->type_id == 82 && !campaign_recruit_available(&a->campaign,5))
+                || (index == 25 && p->type_id == 63 && !campaign_recruit_available(&a->campaign,1))) p->hidden = true;
+        }
+    }
+    if (index == 0 && campaign_flag(&a->campaign,48)) {
+        for (unsigned i = 0; i < a->map.placement_count; ++i) {
+            GdPlacement *p = &a->map.placements[i];
+            if (p->kind == GD_PLACEMENT_AUXILIARY && p->type_id == 155) p->hidden = true;
         }
     }
     npc_project_idle(&a->game, &a->map, a->animation[index].ticks, a->x, a->y);
@@ -492,13 +627,17 @@ static bool load_area_at(App *a, unsigned index, const AreaArrival *arrival, boo
         if (index == 26) campaign_set_flag(&a->campaign, 0x1d);
         if (index == 11) campaign_set_flag(&a->campaign, 0x1e);
     }
+    if (leaving) offer_party_notice(a,763,0);
     return true;
 }
+
+static void chapel_arrival(App *a);
 
 static bool load_area(App *a, unsigned index, const AreaArrival *arrival) {
     bool changed = a->level != index;
     if (!load_area_at(a, index, arrival, false)) return false;
-    if (changed) audio_clear(&a->audio);
+    if (changed) { audio_clear(&a->audio); area_trap_clear(&a->trap); }
+    if (changed && arrival && a->campaign.active) chapel_arrival(a);
     if (a->campaign.active) audio_select_music(&a->audio, &a->game, a->map.music_track);
     return true;
 }
@@ -538,7 +677,7 @@ static void init_creation(App *a, uint32_t seed) {
 
 static bool save_available(const App *a) {
     /* Finish the current modal action before creating a checkpoint. */
-    return a->campaign.active && !a->scene_enabled && a->creation.stage == CREATION_CLOSED
+    return !area_trap_active(&a->trap) && a->campaign.active && !a->scene_enabled && a->creation.stage == CREATION_CLOSED
         && a->dialogue.stage == DIALOGUE_CLOSED && !a->pending_spell && !a->pending_cinematic;
 }
 
@@ -604,6 +743,7 @@ static SaveResult load_adventure(App *a, unsigned slot) {
         return SAVE_INVALID;
     }
     free_adventure(a);
+    area_trap_clear(&a->trap);
     a->campaign = next.campaign;
     a->world = next.world;
     a->npcs = next.npcs;
@@ -618,6 +758,8 @@ static SaveResult load_adventure(App *a, unsigned slot) {
     a->level = next.level; a->palette = next.palette;
     a->x = next.x; a->y = next.y; a->yaw = next.yaw; a->pitch = next.pitch;
     a->inventory_member = state.member;
+    a->selected_member = a->selected_slot = a->spell_member = a->spell_tier = 0;
+    a->inventory_item_cursor = false;
     a->classic_pointer = (ClassicPointer){0};
     classic_cancel_items(a);
     classic_stop_travel(a);
@@ -738,6 +880,35 @@ typedef struct {
     const GdCellEvent *wall_switch;
 } CrosshairTarget;
 
+static bool castle_key_area(unsigned level) {
+    return level == 9 || level == 14 || level == 31;
+}
+
+static bool switch_hit(App *a, const GdCellEvent *event, unsigned texture, unsigned u, unsigned v) {
+    if (!event || !(event->raw[1] & 4)) return false;
+    /* C+0x20e08 receives row first, then column. */
+    if (event->raw[0] == 4) {
+        if (castle_key_area(a->level)) {
+            bool lock = (a->level == 9 && (texture == 331 || texture == 332))
+                     || (a->level == 14 && texture == 338) || (a->level == 31 && texture == 417);
+            return lock && u >= 29 && u <= 40 && v >= 29 && v <= 53;
+        }
+        if ((a->level == 3 && texture == 474) || (a->level == 4 && texture == 475))
+            return u >= 29 && u <= 40 && v >= 29 && v <= 53;
+        if (a->level == 1 && texture == 395) return u >= 25 && u <= 41 && v >= 28 && v <= 53;
+        if (a->level == 18 && texture == 386) return u >= 23 && u <= 41 && v >= 38 && v <= 66;
+        if ((a->level == 0 && (texture == 396 || texture == 472)) || (a->level == 8 && texture == 473) || (a->level == 10 && texture == 374))
+            return u >= 29 && u <= 40 && v >= 29 && v <= 53;
+    }
+    if (event->raw[0] == 4 && a->level == 5) {
+        if (texture == 347) return u >= 21 && u <= 41 && v >= 18 && v <= 51;
+        return texture >= 352 && texture <= 355 && u >= 29 && u <= 40 && v >= 29 && v <= 53;
+    }
+    if (event->raw[0] == 4 && a->level == 6)
+        return texture >= 378 && texture <= 381 && u >= 29 && u <= 40 && v >= 29 && v <= 53;
+    return event->raw[0] == 2 && gd_switch_texel(&a->game,texture,u,v);
+}
+
 static double wall_ray_limit(const SceneCamera *camera, SceneSlope slope, double reach) {
     if (slope.rise > 0) return fmin(reach, (WALL_HEIGHT-camera->eye_height)/slope.rise);
     if (slope.rise < 0) return fmin(reach, -camera->eye_height/slope.rise);
@@ -766,9 +937,8 @@ static CrosshairTarget point_target(App *a, SceneCamera camera, double x, double
         if (can_use_switch && hit.door < 0 && hit.distance*slope.forward < SWITCH_REACH) {
             double z = camera.eye_height + slope.rise*hit.distance;
             const GdCellEvent *event = gd_cell_event(&a->map, hit.x, hit.y);
-            if (event && event->raw[0] == 2 && (event->raw[1] & 4)
-                && z > 0 && z <= WALL_HEIGHT
-                && gd_switch_texel(&a->game, wall_resource(a, &hit, false), (unsigned)wall_column(&hit, rx, ry),
+            if (z > 0 && z <= WALL_HEIGHT
+                && switch_hit(a, event, wall_resource(a, &hit, false), (unsigned)wall_column(&hit, rx, ry),
                                    (unsigned)((WALL_HEIGHT-z)*128/WALL_HEIGHT))
                 && scene_pick_at(&a->scene, a->level, &camera, &a->game, sprites,
                                  hit.distance*slope.forward, x, y).kind == SCENE_HIT_NONE)
@@ -823,18 +993,25 @@ static void npc_sound(App *a, unsigned type, unsigned field) {
     audio_request(&a->audio, base+offset, 255, 0, 1);
 }
 
-static int enemy_strike(App *a, unsigned type) {
-    int hp[CAMPAIGN_PARTY];
+static int enemy_strike_from(App *a, unsigned type, unsigned heading) {
+    int hp[PARTY_CAPACITY];
     bool protected = a->developer && a->god;
     if (protected)
-        for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) hp[i] = a->campaign.party[i].hp;
-    int damage = campaign_enemy_strike(&a->campaign, &a->game, (int)type);
+        for (unsigned i = 0; i < campaign_size(&a->campaign); ++i) hp[i] = a->campaign.party[i].hp;
+    double degrees = fmod(a->yaw*180/PI-90,360);
+    if (degrees < 0) degrees += 360;
+    int damage = campaign_strike_at(&a->campaign,&a->game,(int)type,a->map.sky_type == 255,
+                                    (unsigned)(degrees/45)+heading);
     /* Preserve target choice, rolls, armor wear, sounds and attack timing. */
     if (protected)
-        for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) a->campaign.party[i].hp = hp[i];
+        for (unsigned i = 0; i < campaign_size(&a->campaign); ++i) a->campaign.party[i].hp = hp[i];
     if (damage) npc_sound(a, type, 0x3f); /* C+0xda15. */
     else world_sound(a, 9, 0, 1);         /* C+0xdabc. */
     return damage;
+}
+
+static int enemy_strike(App *a, unsigned type) {
+    return enemy_strike_from(a,type,a->opening_pose.heading);
 }
 
 static bool opening_encounter(const App *a) {
@@ -1010,7 +1187,20 @@ static int camp_ground_type(const App *a, unsigned target) {
     const GdPlacement *object = &a->map.placements[target];
     if (object->kind != GD_PLACEMENT_OBJECT || !object->in_bounds || object->hidden) return -1;
     if (object->player_drop) return object->type_id;
-    if (!a->campaign.arrived || a->level != 25) return -1;
+    bool underground = a->level == 6 && (object->type_id == BAROVIAN_COIN
+        || (object->type_id >= 149 && object->type_id <= 151));
+    bool grove = (a->level == 16 || a->level == 17) && (object->type_id == 137 || object->type_id == 60);
+    bool maze = a->level == 5 && (object->type_id == 109 || (object->type_id >= 144 && object->type_id <= 147));
+    bool castle = (a->level == 12 && (object->type_id == 152 || object->type_id == 153))
+               || (a->level == 14 && (object->type_id == 154 || object->type_id == 139))
+               || (a->level == 3 && object->type_id == 108)
+               || (a->level == 4 && (object->type_id == 125 || object->type_id == 156));
+    bool tower = a->level == 0 && ((object->type_id >= 97 && object->type_id <= 100)
+                || object->type_id == 106 || object->type_id == 121);
+    bool chapel = (a->level == 10 && (object->type_id == 107 || object->type_id == 119))
+               || (a->level == 15 && object->type_id == 73);
+    bool library = a->level == 1 && (object->type_id == 53 || object->type_id == 51 || object->type_id == 60);
+    if (!a->campaign.arrived || (a->level != 25 && !underground && !grove && !maze && !castle && !tower && !chapel && !library)) return -1;
     unsigned definition, resource;
     if (!gd_placement_sprite(&a->game, object, &definition, &resource)) return -1;
     return definition;
@@ -1138,7 +1328,94 @@ static unsigned spawn_campaign_drop(App *a, unsigned item, bool identified, doub
     return id;
 }
 
+static void drop_position(App *a, int pointer_x, double *out_x, double *out_y) {
+    double heading = a->yaw - ((pointer_x-160)/3)*PI/180;
+    if (a->profile == PROFILE_CLASSIC && a->classic_travel.discrete) {
+        double dos_angle = fmod(heading-PI/2+4*PI, 2*PI);
+        heading = floor(dos_angle/(PI/4)+1e-10)*(PI/4)+PI/2;
+    }
+    double dx = cos(heading), dy = sin(heading);
+    /* The 0x18000 request bypasses the vector helper's sub-tile cap. */
+    double x = a->x+1.5*dx, y = a->y+1.5*dy;
+    if (a->profile == PROFILE_CLASSIC && a->classic_travel.discrete) {
+        x = floor(a->x+round(dx))+0.5;
+        y = floor(a->y+round(dy))+0.5;
+    }
+    RayHit hit;
+    double distance = hypot(x-a->x, y-a->y);
+    if (!walkable(a, x, y) || (distance > 0
+        && cast_ray(a, (x-a->x)/distance, (y-a->y)/distance, distance, true, &hit))) {
+        x = a->x;
+        y = a->y;
+    }
+    *out_x = x;
+    *out_y = y;
+}
+
+/* Reserve all scripted drops on private arrays. No committed object, cursor
+   or quest flag may survive a failure partway through a multi-item grant. */
+static bool place_dialogue_items(void *context, const unsigned *items, unsigned count) {
+    App *a = context;
+    unsigned old_count = a->dropped_count, old_size = a->map.placement_count;
+    unsigned cache = old_size;
+    /* C+0x163a3 invokes C+0x1624c. The five rewards share the exact
+       coordinates of scenery 78. Reserve and hide it in the same draft. */
+    if (a->dialogue.conversation == 19) {
+        if (a->level != 3 || campaign_flag(&a->campaign,46)) return false;
+        for (unsigned i = 0; i < old_size; ++i) {
+            const GdPlacement *p = &a->map.placements[i];
+            if (p->kind == GD_PLACEMENT_AUXILIARY && p->record_offset == 8335
+                && p->type_id == 78 && p->in_bounds && !p->hidden) cache = i;
+        }
+        if (cache == old_size) return false;
+    }
+    DroppedItem *old_items = a->dropped_items;
+    GdPlacement *old_map = a->map.placements;
+    GdPlacement *map = malloc(old_size * sizeof(*map));
+    DroppedItem *copy = old_count ? malloc(old_count * sizeof(*copy)) : NULL;
+    if (!map || (old_count && !copy)) { free(map); free(copy); return false; }
+    memcpy(map, old_map, old_size * sizeof(*map));
+    if (old_count) memcpy(copy, old_items, old_count * sizeof(*copy));
+    a->dropped_items = copy;
+    a->map.placements = map;
+    double x, y;
+    if (cache < old_size) {
+        x = map[cache].x_fixed/65536.0;
+        y = map[cache].y_fixed/65536.0;
+        map[cache].hidden = true;
+    } else drop_position(a, 128, &x, &y);
+    for (unsigned i = 0; i < count; ++i) {
+        if (spawn_campaign_drop(a, items[i], false, x, y) != UINT_MAX) continue;
+        free(a->dropped_items);
+        free(a->map.placements);
+        a->map.placements = old_map;
+        a->map.placement_count = old_size;
+        a->dropped_items = old_items;
+        a->dropped_count = old_count;
+        return false;
+    }
+    free(old_items);
+    free(old_map);
+    return true;
+}
+
+/* CODE.2+0x21ac7 checks the four occupied tiles after committing
+   a drop of item 137. Other items on those tiles do not contribute. */
+static bool ritual_ready(const App *a) {
+    if (a->level != 16 || campaign_flag(&a->campaign,68) || a->pending_cinematic) return false;
+    static const unsigned cells[4][2] = {{13,19},{11,21},{13,23},{15,21}};
+    unsigned mask = 0;
+    for (unsigned i = 0; i < a->map.placement_count; ++i) {
+        const GdPlacement *p = &a->map.placements[i];
+        if (p->kind != GD_PLACEMENT_OBJECT || p->hidden || !p->in_bounds || p->type_id != 137) continue;
+        for (unsigned j = 0; j < 4; ++j)
+            if ((p->x_fixed >> 16) == cells[j][0] && (p->y_fixed >> 16) == cells[j][1]) mask |= 1u << j;
+    }
+    return mask == 15;
+}
+
 static void report_campaign_drop(App *a, unsigned item) {
+    if (item == 137 && ritual_ready(a)) a->pending_cinematic = 8+1;
     world_sound(a, 8, 1, 2); /* C+0x25457 queues before the spatial placement helper. */
     world_sound(a, 1, 1, 3); /* C+0x23d78 loses to the inventory request above. */
     char name[41], message[96];
@@ -1209,6 +1486,11 @@ static void step_doors(App *a, double dt) {
         WorldDoor *state = door_state(a, i);
         if (!state) continue;
         bool obstructed = doorway_occupied(a, i);
+        /* Area 29 plates close immediately behind the party. Defer closure
+           until the player's trailing edge clears the native collision tile. */
+        if (a->level == 29 && state->moving && !state->target_open && obstructed
+            && a->map.doors[i].y == 52 && a->map.doors[i].x >= 57 && a->x >= a->map.doors[i].x+1)
+            continue;
         if (state->moving && !state->target_open && obstructed) say(a, "DOORWAY BLOCKED - OPENING");
         world_door_step(state, dt, DOOR_TRAVEL_SECONDS, obstructed);
         a->door_open[i] = state->fraction;
@@ -1231,6 +1513,18 @@ static bool npc_occupies(const App *a, double x, double y, unsigned ignore, bool
     const NpcArea *area = active_npcs(a);
     if (!area) return false;
     for (unsigned i = 0; i < area->count; ++i) {
+        /* C+0x18121 retains the area 12 barrier actors until the return
+           after movie 7. Their radius is 0xffff, even while inert. */
+        const GdPlacement *p = &a->map.placements[i];
+        if (i != ignore && a->level == 12 && p->type_id == 78 && !p->hidden && p->in_bounds) {
+            double radius = (65535u + (party ? 1000u : 0u))/65536.0;
+            if (fabs(x-p->x_fixed/65536.0) <= radius && fabs(y-p->y_fixed/65536.0) <= radius) return true;
+        }
+        /* C+0x2c800 checks this speaker's radius before the party can pass. */
+        if (i != ignore && a->level == 5 && p->type_id == 61 && p->in_bounds && !p->hidden) {
+            double radius = (area->actors[i].def.radius + (party ? 1000u : 0u))/65536.0;
+            if (fabs(x-p->x_fixed/65536.0) <= radius && fabs(y-p->y_fixed/65536.0) <= radius) return true;
+        }
         if (i == ignore || !live_npc_target(a, i)) continue;
         const NpcActor *actor = &area->actors[i];
         double radius = (actor->def.radius + (party ? 0x3e8u : 0u))/65536.0;
@@ -1276,6 +1570,14 @@ static bool start_surrender(App *a, SDL_Window *window, unsigned index) {
 
 /* CODE.2 C+0x21adc and C+0x2ad18. Zero is a real conversation. */
 static int speaker_script(unsigned level, unsigned type) {
+    if (level == 1 && type == 42) return 8;
+    if (level == 0 && type == 44) return 10;
+    if (level == 9 && type == 51) return 17;
+    if (level == 3 && type == 53) return 19;
+    if (level == 5 && type == 61) return 27;
+    if (level == 21 && type == 50) return 16;
+    if (level == 6 && type == 52) return 18;
+    if ((level == 10 || level == 6) && type == 54) return HOUSE_DIALOGUE;
     if (level == 23 && (type == 34 || type == 39)) return (int)type-34;
     if (level == 24 && type == 82) return 37;
     if (level == 24 && type == 68) return 34;
@@ -1290,14 +1592,79 @@ static int available_script(const App *a, unsigned index) {
     if (!area || index >= area->count || a->map.placements[index].hidden
         || area->actors[index].disposition != NPC_NONCOMBATANT || !campaign_party_alive(&a->campaign))
         return -1;
+    /* Support the verified house arrival and prevent stale repeat grants. */
+    if (a->level == 9 && campaign_flag(&a->campaign,45)) return -1;
+    if (a->level == 6 && campaign_flag(&a->campaign, 47)) return -1;
+    if (a->level == 6 && !campaign_flag(&a->campaign, HOUSE_TRANSFER_FLAG)) return -1;
     return speaker_script(a->level, a->map.placements[index].type_id);
 }
 
 static void format_party_dialogue(App *a) {
-    bool multiple = a->campaign.party[0].hp > 0 && a->campaign.party[1].hp > 0;
+    unsigned living = 0;
+    for (unsigned i = 0; i < campaign_size(&a->campaign); ++i) living += a->campaign.party[i].hp > 0;
+    bool multiple = living > 1;
     dialogue_party_text(a->dialogue.text, multiple);
     for (unsigned i = 0; i < a->dialogue.choice_count; ++i)
         dialogue_party_text(a->dialogue.choices[i].text, multiple);
+}
+
+static bool stage_roster(App *a, RosterPlan *plan, const Campaign *draft, const PartyTransfer *transfer,
+                         GdMap *map, double *open, unsigned level, double x, double y, double yaw) {
+    ContainerOwners owners;
+    if (!campaign_owners(draft,&a->game,&owners)) return false;
+    for (unsigned i = 0; i < a->dropped_count; ++i) {
+        GdPlacement *p = &a->dropped_items[i].placement;
+        if (!p->hidden && !campaign_ground_owner(draft,&a->game,p->type_id,&owners)) return false;
+    }
+    for (unsigned i = 0; i < transfer->count; ++i)
+        if (!campaign_ground_owner(draft,&a->game,transfer->items[i],&owners)) return false;
+    plan->removed = transfer->slot;
+    if (!a->no_hud && !hud_load(&plan->hud,&a->game,draft,gd_map_palette(&a->game,level))) return false;
+    if (!transfer->count) return true;
+    /* Borrow read-only level data but isolate both arrays which may grow. */
+    App stage = {.map=*map, .game=a->game, .level=level, .door_open=open,
+                 .profile=a->profile, .x=x, .y=y, .yaw=yaw, .dropped_count=a->dropped_count};
+    stage.classic_travel.discrete = a->classic_travel.discrete;
+    stage.map.placements = malloc(map->placement_count*sizeof(GdPlacement));
+    if (a->dropped_count) stage.dropped_items = malloc(a->dropped_count*sizeof(DroppedItem));
+    if (!stage.map.placements || (a->dropped_count && !stage.dropped_items)) goto failed;
+    memcpy(stage.map.placements,map->placements,map->placement_count*sizeof(GdPlacement));
+    if (a->dropped_count) memcpy(stage.dropped_items,a->dropped_items,a->dropped_count*sizeof(DroppedItem));
+    double dx, dy;
+    drop_position(&stage,128,&dx,&dy);
+    for (unsigned i = 0; i < transfer->count; ++i)
+        if (spawn_campaign_drop(&stage,transfer->items[i],transfer->identified[i],dx,dy) == UINT_MAX)
+            goto failed;
+    plan->drops = stage.dropped_items;
+    plan->count = stage.dropped_count;
+    plan->placements = stage.map.placements;
+    plan->placement_count = stage.map.placement_count;
+    return true;
+failed:
+    free(stage.map.placements);
+    free(stage.dropped_items);
+    hud_free(&plan->hud);
+    return false;
+}
+
+static bool join_speaker(void *context, Campaign *draft, unsigned id, unsigned reward) {
+    App *a = context;
+    unsigned speaker = a->dialogue_speaker;
+    if (a->dialogue_level != a->level || a->dialogue.party != &a->campaign
+        || available_script(a,speaker) != (int)a->dialogue.conversation) return false;
+    PartyTransfer transfer;
+    unsigned replace = a->replacement_slot ? a->replacement_slot-1 : PARTY_CAPACITY;
+    if (!campaign_join(draft,&a->game,id,replace,&transfer)) return false;
+    /* Include any post-join overflow in the single staged ground batch. */
+    if (reward && !campaign_grant_item(draft,&a->game,reward)) {
+        if (transfer.count > CAMPAIGN_SLOTS) return false;
+        transfer.items[transfer.count] = reward;
+        transfer.identified[transfer.count++] = false;
+    }
+    RosterPlan plan = {0};
+    if (!stage_roster(a,&plan,draft,&transfer,&a->map,a->door_open,a->level,a->x,a->y,a->yaw)) return false;
+    publish_roster(a,&plan,&a->map,false);
+    return true;
 }
 
 static bool start_conversation(App *a, SDL_Window *window, unsigned index) {
@@ -1310,6 +1677,11 @@ static bool start_conversation(App *a, SDL_Window *window, unsigned index) {
     a->talk.pointer_x = a->talk.pointer_y = -1;
     a->dialogue_speaker = index;
     a->dialogue_level = a->level;
+    a->joining_reply = (Dialogue){0};
+    a->replacement_slot = a->replacement_choice = 0;
+    a->dialogue.join = join_speaker;
+    a->dialogue.place_items = place_dialogue_items;
+    a->dialogue.context = a;
     a->message_time = 0;
     format_party_dialogue(a);
     classic_leave_relative(a, window);
@@ -1317,8 +1689,18 @@ static bool start_conversation(App *a, SDL_Window *window, unsigned index) {
     return true;
 }
 
+#include "chapel_step.h"
+
+static bool try_npc_move(App *a, NpcActor *actor, unsigned index, unsigned direction, double step);
+#include "relic_step.h"
+
 static void finish_dialogue(App *a) {
     if (a->dialogue.stage != DIALOGUE_REPLY || a->dialogue_level != a->level) return;
+    if (a->joining_reply.stage == DIALOGUE_REPLY) {
+        a->dialogue = a->joining_reply;
+        a->joining_reply = (Dialogue){0};
+        return;
+    }
     NpcArea *area = active_npcs(a);
     if (!area) return;
     if (a->dialogue_speaker < area->count) {
@@ -1326,6 +1708,9 @@ static void finish_dialogue(App *a) {
         if (speaker->disposition == NPC_SURRENDERED) speaker->disposition = NPC_HOSTILE;
         else if (!a->dialogue.party || speaker->disposition != NPC_NONCOMBATANT) return;
     }
+    if (a->level == 29 && a->dialogue.conversation == 28) relic_reveal(a,area);
+    bool house = a->level == 10 && a->dialogue.conversation == HOUSE_DIALOGUE
+        && !campaign_flag(&a->campaign, HOUSE_TRANSFER_FLAG);
     for (unsigned i = 0; i < a->dialogue.effect_count; ++i) {
         DialogueEffect effect = a->dialogue.effects[i];
         if (effect.kind != DIALOGUE_RETIRE_NPCS) {
@@ -1349,22 +1734,72 @@ static void finish_dialogue(App *a) {
             }
         }
     }
+    if (a->dialogue.conversation == 9 && a->dialogue.party == &a->campaign
+        && (a->level == 8 || a->level == 10)) chapel_finish(a);
+    bool reminder = a->dialogue.conversation == 18 && !campaign_flag(&a->campaign,47);
     a->pending_cinematic = a->dialogue.cinematic;
     a->message_time = 0;
     if (a->dialogue.party && a->campaign.cursor_item) say(a, "ITEM ON CURSOR. OPEN INVENTORY TO PLACE IT");
     a->dialogue = (Dialogue){0};
+    /* C+0x16722 requests event 22 on every early exit, without a seen bit. */
+    if (reminder && offer_party_notice(a,702,0)) {
+        /* Original speaker selection consumes one random draw. */
+        campaign_roll(&a->campaign,1,2,0,0);
+    }
+    /* C+0x166ca transfers only on the first rising edge at dialogue exit. */
+    if (house && campaign_flag(&a->campaign, HOUSE_TRANSFER_FLAG)) {
+        const AreaArrival arrival = {6, 0x3c8000, 0x48000, 180};
+        if (!load_area(a, arrival.level, &arrival)) {
+            campaign_clear_flag(&a->campaign, HOUSE_TRANSFER_FLAG);
+            say(a, "CANNOT ENTER AREA. CHECK GAME DATA AND SPEAK AGAIN");
+        }
+    }
 }
 
 static void choose_dialogue(App *a, unsigned choice) {
     if (choice >= a->dialogue.choice_count) return;
     if (!dialogue_choose(&a->dialogue, &a->game, choice)) {
-        say(a, a->dialogue.recruitment_blocked ? "Recruitment unavailable in this alpha."
+        if (a->dialogue.recruitment_blocked && campaign_size(&a->campaign) == PARTY_CAPACITY
+            && !a->replacement_slot) {
+            a->replacement_choice = choice+1;
+            return;
+        }
+        say(a, a->dialogue.recruitment_blocked ? "CANNOT CHANGE PARTY. CHECK SPACE AND MEMBERS."
                : "Cannot complete action. Check items and pack space.");
+        return;
+    }
+    if (a->dialogue.conversation == 16 && a->dialogue.cinematic == 7) {
+        /* Topic 428 hands control directly to the movie without speech. */
+        finish_dialogue(a);
         return;
     }
     if (a->dialogue.party) {
         a->message_time = 0;
         format_party_dialogue(a);
+    }
+}
+
+static void replace_companion(App *a, unsigned slot) {
+    unsigned choice = a->replacement_choice;
+    if (!choice || slot >= PARTY_CAPACITY || !a->campaign.companion[slot]) return;
+    /* C+14adc requests C+1c77c before the incoming response. Reserve the
+       external text before any change. Never show a failed dismissal. */
+    unsigned id = a->campaign.companion[slot]-1;
+    if (!campaign_supported_companion(id)) return;
+    Dialogue notice = {.stage = DIALOGUE_REPLY, .text_id = id == 1 ? 561 : id == 8 ? 527 : id == 5 ? 408 : id == 2 ? 369 : 328};
+    bool speaks = a->campaign.party[slot].hp > 0;
+    a->replacement_choice = 0;
+    if (speaks && !gd_text(&a->game,notice.text_id,notice.text,sizeof(notice.text))) {
+        say(a,"CANNOT CHANGE PARTY. CHECK DIALOGUE DATA.");
+        return;
+    }
+    a->replacement_slot = slot+1;
+    choose_dialogue(a,choice-1);
+    a->replacement_slot = 0;
+    if (speaks && a->dialogue.stage == DIALOGUE_REPLY && a->dialogue.recruit) {
+        dialogue_party_text(notice.text,true);
+        a->joining_reply = a->dialogue;
+        a->dialogue = notice;
     }
 }
 
@@ -1376,6 +1811,14 @@ static void leave_conversation(App *a) {
 static bool damage_npc(App *a, SDL_Window *window, unsigned index, int damage) {
     NpcActor *actor = &a->npcs.areas[a->level].actors[index];
     unsigned type = a->map.placements[index].type_id;
+    /* C+e2ca. Ordinary damage cannot finish type 8. A positive remainder
+       below ten is retained, only a lethal blow resets HP to ten. */
+    if (a->level == 29 && type == 8) {
+        if (!live_npc_target(a,index)) return false;
+        if (actor->phase == NPC_RELOCATING) { actor->wait = 2; return true; }
+        if (actor->hp <= 10) damage = 0;
+        else if (damage >= actor->hp) damage = actor->hp-10;
+    }
     actor->awake = true;
     actor->phase = NPC_HIT;
     actor->wait = 2; /* Physical-hit mode 0 at C+0xe963 -> C+0xe284. */
@@ -1387,6 +1830,8 @@ static bool damage_npc(App *a, SDL_Window *window, unsigned index, int damage) {
     npc_sound(a, type, actor->hp ? 0x41 : 0x43);
     if (!actor->hp) {
         a->map.placements[index].hidden = true;
+        /* C+0xe3b5. Only the Ghoul Lord's death arms the later exchange. */
+        if (a->level == 15 && type == 18) campaign_set_flag(&a->campaign,32);
         unsigned levels = campaign_award_experience(&a->campaign, &a->game, type);
         say_npc(a, type, levels ? "DEFEATED. PARTY ADVANCED" : "DEFEATED");
     }
@@ -1396,7 +1841,7 @@ static bool damage_npc(App *a, SDL_Window *window, unsigned index, int damage) {
 static void attack_npc(App *a, SDL_Window *window, unsigned index, int hand) {
     if (a->dialogue.stage != DIALOGUE_CLOSED || !live_npc_target(a, index)) return;
     unsigned type = a->map.placements[index].type_id;
-    CampaignAttack attack = campaign_attack(&a->campaign, &a->game, type, hand);
+    CampaignAttack attack = campaign_attack_from(&a->campaign,&a->game,type,hand,a->map.sky_type == 255);
     if (!attack.damage || damage_npc(a, window, index, attack.damage))
         report_attack(a, attack);
 }
@@ -1427,7 +1872,7 @@ static bool try_npc_move(App *a, NpcActor *actor, unsigned index, unsigned direc
     double y = actor->y_fixed/65536.0 + sin(angle)*step;
     if (fabs(x-a->x) <= DOOR_PLAYER_CLEARANCE && fabs(y-a->y) <= DOOR_PLAYER_CLEARANCE) return false;
     if (npc_occupies(a, x, y, index, false)) return false;
-    if (!walkable(a, x, y)) {
+    if (!map_walkable(&a->map,a->door_open,x,y,false)) {
         if (!(actor->def.movement_flags & 0x40)) return false;
         for (unsigned corner = 0; corner < 4; ++corner) {
             int tx = (int)floor(x + (corner & 1 ? PLAYER_RADIUS : -PLAYER_RADIUS));
@@ -1452,13 +1897,17 @@ static void step_npc(App *a, NpcActor *actor, unsigned index) {
     unsigned type = a->map.placements[index].type_id;
     double x = actor->x_fixed/65536.0, y = actor->y_fixed/65536.0;
     int dx = (int)a->x - (int)x, dy = (int)a->y - (int)y;
+    if (a->level == 29 && type == 8) {
+        relic_step(a,actor,index,dx,dy);
+        return;
+    }
     npc_update_awareness(actor, dx, dy);
     if (!actor->awake) { actor->phase = NPC_IDLE; return; }
     unsigned heading = npc_heading(dx, dy, actor->heading);
     bool melee = fabs(a->x-x) <= NPC_MELEE_RANGE && fabs(a->y-y) <= NPC_MELEE_RANGE
         && line_to_entity(a, x, y, NPC_MELEE_RANGE*1.415, false);
     if (actor->phase == NPC_WINDUP) {
-        if (melee && enemy_strike(a, type))
+        if (melee && enemy_strike_from(a,type,actor->heading))
             say_npc(a, type, "STRIKES");
         actor->phase = NPC_RECOVER;
         actor->wait = NPC_RECOVERY_TICKS;
@@ -1483,6 +1932,8 @@ static void step_npc(App *a, NpcActor *actor, unsigned index) {
     actor->wait = actor->def.delay;
 }
 
+#include "area_trap_step.h"
+
 static void step_campaign(App *a, double dt) {
     if (a->dialogue.stage != DIALOGUE_CLOSED) return;
     if (opening_encounter(a)) { step_opening(a, dt); return; }
@@ -1494,8 +1945,16 @@ static void step_campaign(App *a, double dt) {
     area->elapsed += elapsed;
     if (area->elapsed >= NPC_TICK_SECONDS) {
         area->elapsed -= NPC_TICK_SECONDS;
+        if (a->level == 3 || a->level == 4 || a->level == 6) {
+            const GdCellEvent *spin = gd_cell_event(&a->map,(int)a->x,(int)a->y);
+            if (spin && spin->raw[0] == 6 && (spin->raw[1] & 4) && spin->raw[6] == 1) {
+                bool discrete = a->profile == PROFILE_CLASSIC && a->classic_travel.discrete;
+                a->yaw = remainder(a->yaw+(discrete ? PI/2 : PI/12),2*PI);
+            }
+        }
         for (unsigned i = 0; i < area->count; ++i)
             if (live_npc_target(a, i)) step_npc(a, &area->actors[i], i);
+        area_trap_step(a);
     }
     npc_project_to_map(area, &a->map, a->level, a->x, a->y);
 }
@@ -1929,7 +2388,20 @@ static void render_art(App *a) {
     }
 }
 
-enum { INVENTORY_PANEL_WIDTH = 80, INVENTORY_ACTION_X = 178, INVENTORY_ACTION_RIGHT = 306 };
+enum { INVENTORY_PANEL_WIDTH = 80, INVENTORY_ACTION_X = 178, INVENTORY_ACTION_RIGHT = 306,
+       INVENTORY_COLUMNS = 2, INVENTORY_PAGE_Y = 15, INVENTORY_PAGE_H = 9 };
+
+/* Keep both original panels and the action column. Selection and cursor
+   transactions use absolute member indices across page switches. */
+static unsigned inventory_first(const App *a) {
+    return a->inventory_member / INVENTORY_COLUMNS * INVENTORY_COLUMNS;
+}
+
+static int inventory_member_at(const App *a, float x) {
+    if (x < 0 || x >= INVENTORY_COLUMNS*INVENTORY_PANEL_WIDTH*HUD_SCALE) return -1;
+    unsigned member = inventory_first(a)+(unsigned)x/(INVENTORY_PANEL_WIDTH*HUD_SCALE);
+    return member < campaign_size(&a->campaign) ? (int)member : -1;
+}
 
 static void stat_text(App *a, unsigned id, char *out, size_t size, const char *fallback) {
     if (gd_text(&a->game, id, out, size)) return;
@@ -1946,7 +2418,7 @@ static void render_character_sheet(App *a, unsigned member) {
     static const char *abbreviations[] = {"STR", "DEX", "CON", "INT", "WIS", "CHA"};
     const CampaignMember *pc = &a->campaign.party[member];
     const uint32_t *palette = a->game.palettes[a->palette];
-    int x = (int)member*INVENTORY_PANEL_WIDTH*HUD_SCALE;
+    int x = (int)(member%INVENTORY_COLUMNS)*INVENTORY_PANEL_WIDTH*HUD_SCALE;
     char value[64], race[20], sex[12], classes[PARTY_CLASSES][16];
     char title[sizeof(classes)] = "", levels[20] = "LEVEL ";
     for (unsigned slot = 0; slot < PARTY_CLASSES; ++slot) {
@@ -2006,7 +2478,7 @@ static void render_character_sheet(App *a, unsigned member) {
 }
 
 static void inventory_outline(App *a, InventoryRect r, unsigned member, uint32_t color) {
-    int x = (r.x+(int)member*INVENTORY_PANEL_WIDTH)*HUD_SCALE;
+    int x = (r.x+(int)(member%INVENTORY_COLUMNS)*INVENTORY_PANEL_WIDTH)*HUD_SCALE;
     int y = r.y*HUD_SCALE, w = r.w*HUD_SCALE, h = r.h*HUD_SCALE;
     box(a, x-1, y-1, w+2, 1, color);
     box(a, x-1, y+h, w+2, 1, color);
@@ -2028,10 +2500,11 @@ static void render_party_inventory(App *a) {
         classic_apply_items(&preview, &a->classic_items);
         party = &preview;
     }
-    inventory_draw_art(&a->inventory_art, &a->game, party, a->frame, SCREEN_W, palette, a->character_sheets);
-    for (unsigned member = 0; member < CAMPAIGN_PARTY; ++member) {
+    unsigned first = inventory_first(a), count = campaign_size(party);
+    inventory_draw_art(&a->inventory_art, &a->game, party, a->frame, SCREEN_W, palette, a->character_sheets, first);
+    for (unsigned member = first; member < count && member < first+INVENTORY_COLUMNS; ++member) {
         const CampaignMember *pc = &party->party[member];
-        int x = (int)member*INVENTORY_PANEL_WIDTH*HUD_SCALE;
+        int x = (int)(member%INVENTORY_COLUMNS)*INVENTORY_PANEL_WIDTH*HUD_SCALE;
         label(a, x+9, 4, pc->name, 2, member == a->inventory_member ? palette[26] : palette[27]);
         unsigned rows = hud_health_rows(pc);
         box(a, x+47*HUD_SCALE, 8*HUD_SCALE, 4*HUD_SCALE, 40*HUD_SCALE, palette[27]);
@@ -2048,7 +2521,7 @@ static void render_party_inventory(App *a) {
     }
 
     int x = (int)a->inventory_mouse_x, y = (int)a->inventory_mouse_y;
-    int member = x >= 0 && x < CAMPAIGN_PARTY*INVENTORY_PANEL_WIDTH ? x/INVENTORY_PANEL_WIDTH : -1;
+    int member = inventory_member_at(a, a->inventory_mouse_x*HUD_SCALE);
     int slot = member >= 0 && !(a->character_sheets & (1u << member))
         ? inventory_slot_at(&party->party[member], x%INVENTORY_PANEL_WIDTH, y) : -1;
     if (slot >= 0) {
@@ -2057,12 +2530,23 @@ static void render_party_inventory(App *a) {
     }
     if (a->item_selected) {
         const CampaignMember *pc = &a->campaign.party[a->selected_member];
-        inventory_outline(a, inventory_slot_rect(pc, a->selected_slot), a->selected_member, palette[26]);
+        if (a->selected_member >= first && a->selected_member < first+INVENTORY_COLUMNS)
+            inventory_outline(a, inventory_slot_rect(pc, a->selected_slot), a->selected_member, palette[26]);
         member = (int)a->selected_member;
         slot = (int)a->selected_slot;
     }
     const int left = INVENTORY_ACTION_X*HUD_SCALE, width = (INVENTORY_ACTION_RIGHT-INVENTORY_ACTION_X)*HUD_SCALE;
     const uint32_t fg = 0xffe1c394u;
+    if (count > INVENTORY_COLUMNS) {
+        const int y = INVENTORY_PAGE_Y*HUD_SCALE;
+        for (unsigned page = 0; page < 2; ++page) {
+            int x = left+(int)page*width/2;
+            bool selected = first == page*INVENTORY_COLUMNS;
+            box(a,x,y,width/2-2,INVENTORY_PAGE_H*HUD_SCALE,selected ? 0xff333e50u : 0xff10151fu);
+            const char *title = page ? (count == 4 ? "PGDN  3-4" : "PGDN  3") : "PGUP  1-2";
+            label(a,x+8,y+6,title,2,selected ? palette[26] : fg);
+        }
+    }
     box(a, left-6, 74, width+12, 448, 0xff10151fu);
     bool sheet = a->character_sheets & (1u << a->inventory_member);
     label(a, left, 92, a->item_selected ? "SELECTED ITEM" : sheet ? "CHARACTER INSPECTION" : "PARTY INVENTORY", 2, fg);
@@ -2114,9 +2598,22 @@ static void render_party_inventory(App *a) {
     label(a, left, 239, "CLICK ? OR PRESS C TO SWITCH PACK AND STATS", 1, fg);
     label(a, left, 257, sheet ? "Z RIGHT HAND   X LEFT HAND IN ADVENTURE"
           : a->campaign.cursor_item ? "CLICK A SLOT TO PLACE THE CURSOR ITEM"
+          : count > 2 ? "CLICK AN ITEM, THEN A PARTY MEMBER'S SLOT"
           : "CLICK AN ITEM, THEN EITHER CHARACTER'S SLOT", 1, fg);
-    label(a, left, 273, "O SWAP PARTY POSITIONS", 1, fg);
-    if (campaign_can_use_equipped(&a->campaign, a->inventory_member, HAND_RIGHT)
+    label(a, left, 273, key_area(a->level) && (a->item_selected || a->classic_items.active) ? "K HOLD SELECTED ITEM" : count > 2 ? (count == 4 ? "F1-F4 SWAP SELECTED   O SWAP 1 AND 2"
+                           : "F1-F3 SWAP SELECTED   O SWAP 1 AND 2") :
+          key_area(a->level) ? "O SWAP PARTY   K HOLD SELECTED ITEM" : "O SWAP PARTY POSITIONS", 1, fg);
+    const CampaignMember *held = &a->campaign.party[a->inventory_member];
+    if (quest_hand(a,held,HAND_RIGHT) && quest_hand(a,held,HAND_LEFT))
+        label(a,left,289,"Z USE RIGHT HAND   X USE LEFT HAND",1,fg);
+    else if (ending_ready(a,a->inventory_member,HAND_RIGHT) || ending_ready(a,a->inventory_member,HAND_LEFT)
+        || relic_ready(a,a->inventory_member,HAND_RIGHT) || relic_ready(a,a->inventory_member,HAND_LEFT))
+        label(a,left,289,"U USE EQUIPPED ITEM",1,fg);
+    else if (held->inventory[HAND_RIGHT] == 53 || held->inventory[HAND_LEFT] == 53)
+        label(a,left,289,"U READ TOME   PLACE PAGES ON BOOK",1,fg);
+    else if (held->inventory[HAND_RIGHT] == 73 || held->inventory[HAND_LEFT] == 73)
+        label(a,left,289,"U USE EQUIPPED ROD",1,fg);
+    else if (campaign_can_use_equipped(&a->campaign, a->inventory_member, HAND_RIGHT)
         || campaign_can_use_equipped(&a->campaign, a->inventory_member, HAND_LEFT))
         label(a, left, 289, "U USE EQUIPPED CONSUMABLE", 1, fg);
     for (unsigned i = 0; i < CAMP_CONTAINERS; ++i) {
@@ -2212,6 +2709,8 @@ typedef struct {
     unsigned pages;
 } TalkLayout;
 
+#include "tome_art.h"
+
 static void talk_load(App *a) {
     unsigned face = classic_display(a) ? 1 : 5;
     if (a->talk.font_id != face) {
@@ -2232,6 +2731,10 @@ static void talk_load(App *a) {
         gd_dialogue_image(&a->game, 1, 320, 200, &a->talk.panel[1]);
         gd_dialogue_image(&a->game, 2, 320, 80, &a->talk.panel[2]);
         gd_dialogue_image(&a->game, 3, 128, 170, &a->talk.panel[3]);
+    }
+    if (a->dialogue.conversation == 23 && a->dialogue.has_portrait) {
+        tome_art(a,SDL_GetTicksNS());
+        return;
     }
     if (a->dialogue.has_portrait && a->talk.portrait_id != a->dialogue.portrait) {
         free(a->talk.portrait);
@@ -2267,7 +2770,23 @@ static void talk_background(App *a, TalkLayout *t) {
     talk_art(t, pal, a->talk.panel[3], (Viewport){172,30,128,170});
     if (a->dialogue.has_portrait)
         talk_art(t, pal, a->talk.portrait, (Viewport){12,8,144,200});
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
+    for (unsigned i = 0; i < campaign_size(&a->campaign); ++i) {
+        if (campaign_size(&a->campaign) > CAMPAIGN_FOUNDERS) {
+            /* The right half of the dialogue footer is reserved for navigation. */
+            int x = 6+39*(int)i;
+            const uint8_t *face = a->hud.portraits[i];
+            uint8_t small[33*55];
+            if (face) {
+                for (int j = 0; j < 33*55; ++j)
+                    small[j] = face[(j/33*80/55)*48+(j%33)*48/33];
+                talk_art(t, pal, small, (Viewport){x,322,33,55});
+            }
+            int hp = (int)hud_health_rows(&a->campaign.party[i]);
+            int y = (377-hp*55/80)*t->height/400;
+            talk_fill(t,(Viewport){(x+33)*t->width/320,y,3*t->width/320,377*t->height/400-y},
+                      pal[hp > 20 ? 0x43 : 0x57]);
+            continue;
+        }
         int x = 13+80*(int)i;
         talk_art(t, pal, a->hud.portraits[i], (Viewport){x,310,48,80});
         int hp = (int)hud_health_rows(&a->campaign.party[i]);
@@ -2399,6 +2918,19 @@ static TalkLayout talk_layout(App *a, bool paint) {
     if (!d->words) t.speech = raw ? (Viewport){20,36,280,164} : (Viewport){66,58,828,228};
     t.pages = 1;
     if (paint) talk_background(a,&t);
+    if (a->replacement_choice) {
+        int row = 0;
+        for (unsigned i = 0; i < PARTY_CAPACITY; ++i) {
+            if (!a->campaign.companion[i] || a->campaign.party[i].portrait_offset >= 2*PORTRAIT_SEX_STRIDE) continue;
+            char text[48];
+            snprintf(text,sizeof(text),"%u  REPLACE %.16s",i+1,a->campaign.party[i].name);
+            t.choice[i] = (Viewport){t.replies.x,t.replies.y+row*(t.replies.h/2),t.replies.w,t.replies.h/2-2};
+            if (paint) talk_button(a,&t,t.choice[i],text);
+            ++row;
+        }
+        if (paint) talk_button(a,&t,t.exit,"Cancel");
+        return t;
+    }
     int line = 0;
     /* Retain the last speech page while paging through long responses. */
     int rows = talk_rows(a,d->text,t.speech.w/t.scale);
@@ -2457,6 +2989,12 @@ static float talk_y(const App *a, float y) {
 static void click_dialogue(App *a, float x, float y) {
     Dialogue *d = &a->dialogue;
     TalkLayout t = talk_layout(a,false);
+    if (a->replacement_choice) {
+        if (talk_hit(t.exit,x,y)) a->replacement_choice = 0;
+        else for (unsigned i = 0; i < PARTY_CAPACITY; ++i)
+            if (talk_hit(t.choice[i],x,y)) { replace_companion(a,i); break; }
+        return;
+    }
     if (d->page && talk_hit(t.previous,x,y)) --d->page;
     else if (d->page+1 < t.pages && talk_hit(t.next,x,y)) ++d->page;
     else if (d->stage == DIALOGUE_REPLY && (talk_hit(t.speech,x,y)
@@ -2475,9 +3013,10 @@ static void render_dialogue(App *a) {
 
 static void render_hud_status(App *a, const char *prompt) {
     const uint32_t *palette = a->game.palettes[a->palette];
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
+    unsigned members = campaign_size(&a->campaign);
+    for (unsigned i = 0; i < members; ++i) {
         const CampaignMember *member = &a->campaign.party[i];
-        int x = (HUD_PORTRAIT_X + (int)i*HUD_PARTY_SPACING)*HUD_SCALE;
+        int x = (HUD_PORTRAIT_X + (int)hud_party_offset(i))*HUD_SCALE;
         int y = HUD_PORTRAIT_Y*HUD_SCALE;
         box(a, x-2, 137*HUD_SCALE, 50*HUD_SCALE, y-137*HUD_SCALE, 0xff19181eu);
         char status[24];
@@ -2487,7 +3026,7 @@ static void render_hud_status(App *a, const char *prompt) {
         label(a, x+2, 140*HUD_SCALE, member->name, name_scale, 0xffe7dcc5u);
         label(a, x+2, 148*HUD_SCALE, status, strlen(status) > 12 ? 1 : 2, 0xffd7c49fu);
 
-        int meter_x = (HUD_METER_X + (int)i*HUD_PARTY_SPACING)*HUD_SCALE;
+        int meter_x = (HUD_METER_X + (int)hud_party_offset(i))*HUD_SCALE;
         int meter_h = HUD_PORTRAIT_H*HUD_SCALE;
         unsigned rows = hud_health_rows(member);
         int fill = (int)rows*HUD_SCALE/2;
@@ -2498,6 +3037,17 @@ static void render_hud_status(App *a, const char *prompt) {
     /* Modern controls and live feedback take the place of the DOS arrow
        buttons and the two unoccupied Quick Start character slots. */
     box(a, 108*HUD_SCALE, 137*HUD_SCALE, 102*HUD_SCALE, 60*HUD_SCALE, 0xff19181eu);
+    if (members > CAMPAIGN_FOUNDERS) {
+        bool feedback = a->message_time > 0;
+        if (feedback) dialogue_lines(a, 114*HUD_SCALE, 141*HUD_SCALE, a->message, 23, 5);
+        if (prompt && (!feedback || prompt != a->message))
+            dialogue_lines(a, 114*HUD_SCALE, (feedback ? 169 : 141)*HUD_SCALE, prompt, 23, 5);
+        else if (!feedback) {
+            label(a,114*HUD_SCALE,141*HUD_SCALE,"SPACE STRIKE",2,0xffe7dcc5u);
+            label(a,114*HUD_SCALE,152*HUD_SCALE,"I PARTY   B SPELLS",2,0xffe7dcc5u);
+        }
+        return;
+    }
     box(a, 212*HUD_SCALE, 137*HUD_SCALE, 106*HUD_SCALE, 60*HUD_SCALE, 0xff19181eu);
     label(a, 114*HUD_SCALE, 141*HUD_SCALE, "WASD MOVE", 2, 0xffe7dcc5u);
     label(a, 114*HUD_SCALE, 152*HUD_SCALE, a->captured ? "TAB RELEASE MOUSE" : "CLICK VIEW TO AIM", 2, 0xffe7dcc5u);
@@ -2566,6 +3116,10 @@ static void draw_interface_art(App *a, const Wall *image, const uint32_t palette
     }
 }
 
+static int spell_tab_width(const App *a) {
+    return 224/(int)campaign_size(&a->campaign);
+}
+
 static void render_spellbook(App *a) {
     uint32_t palette[256];
     unsigned book = member_book(a);
@@ -2581,10 +3135,13 @@ static void render_spellbook(App *a) {
     box(a, 38*HUD_SCALE, 15*HUD_SCALE, 244*HUD_SCALE, 151*HUD_SCALE, 0xff181618u);
     const uint32_t ink = 0xfff0e2c6u, dim = 0xffbaa98bu, accent = 0xfff7ce87u;
     load_interface_art(&a->game, tabs, 0, a->game.interface_base+0x4a+(book == SPELL_MAGE), 48, 28);
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
-        int x = BOOK_LEFT+112*(int)i;
+    unsigned members = campaign_size(&a->campaign);
+    for (unsigned i = 0; i < members; ++i) {
+        int x = BOOK_LEFT+spell_tab_width(a)*(int)i;
         draw_interface_art(a, tabs, palette, x, 18, i == a->spell_member ? 14 : 0, 7, true);
-        label(a, (x+3)*HUD_SCALE, 19*HUD_SCALE, a->campaign.party[i].name, 2,
+        const char *name = a->campaign.party[i].name;
+        int scale = (int)strlen(name)*12 <= (spell_tab_width(a)-3)*HUD_SCALE ? 2 : 1;
+        label(a, (x+3)*HUD_SCALE, 19*HUD_SCALE, name, scale,
               a->spell_member == i ? accent : ink);
     }
     const CampaignMember *pc = &a->campaign.party[a->spell_member];
@@ -2593,7 +3150,7 @@ static void render_spellbook(App *a) {
         spell_name(a, a->pending_spell-1, name, sizeof(name));
         label(a, BOOK_LEFT*HUD_SCALE, 38*HUD_SCALE, name, 2, ink);
         label(a, BOOK_LEFT*HUD_SCALE, 54*HUD_SCALE, "CHOOSE A LIVING PARTY MEMBER", 2, ink);
-        for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
+        for (unsigned i = 0; i < members; ++i) {
             char member[49];
             const CampaignMember *target = &a->campaign.party[i];
             snprintf(member, sizeof(member), "%u %s  HP %d/%d", i+1, target->name, target->hp, target->max_hp);
@@ -2629,12 +3186,19 @@ static void render_spellbook(App *a) {
         if (!known) label(a, BOOK_LEFT*HUD_SCALE, 52*HUD_SCALE, "NO KNOWN SPELLS", 2, dim);
         label(a, BOOK_LEFT*HUD_SCALE, 152*HUD_SCALE, "R REST", 2, accent);
         label(a, 218*HUD_SCALE, 152*HUD_SCALE, "ESC BACK", 2, ink);
-        if (a->campaign.party[0].spell_armor || a->campaign.party[1].spell_armor) {
+        if (members > CAMPAIGN_FOUNDERS) {
+            for (unsigned i = 0; i < members; ++i) {
+                const CampaignMember *m = &a->campaign.party[i];
+                if (!m->spell_armor && !m->blur_until) continue;
+                snprintf(header,sizeof(header),"%u ARMOR %u%s",i+1,m->spell_armor,m->blur_until ? " BLUR" : "");
+                label(a,(BOOK_LEFT+(int)i*spell_tab_width(a))*HUD_SCALE,160*HUD_SCALE,header,1,ink);
+            }
+        } else if (a->campaign.party[0].spell_armor || a->campaign.party[1].spell_armor) {
             snprintf(header, sizeof(header), "ARMOR REMAINING  %u / %u",
                      a->campaign.party[0].spell_armor, a->campaign.party[1].spell_armor);
             label(a, BOOK_LEFT*HUD_SCALE, 160*HUD_SCALE, header, 2, ink);
         }
-        if (a->campaign.party[0].blur_until || a->campaign.party[1].blur_until) {
+        if (members == CAMPAIGN_FOUNDERS && (a->campaign.party[0].blur_until || a->campaign.party[1].blur_until)) {
             snprintf(header, sizeof(header), "BLUR  %s / %s", a->campaign.party[0].blur_until ? "ON" : "-",
                      a->campaign.party[1].blur_until ? "ON" : "-");
             label(a, 182*HUD_SCALE, 160*HUD_SCALE, header, 2, ink);
@@ -2797,7 +3361,7 @@ static void render_creation(App *a) {
     const uint32_t ink = 0xfff0e2c6u, dim = 0xffa99587u, accent = 0xfff7ce87u, panel = 0xff181618u;
     if (review) {
         box(a, 10*HUD_SCALE, 103*HUD_SCALE, 300*HUD_SCALE, 91*HUD_SCALE, panel);
-        for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
+        for (unsigned i = 0; i < CAMPAIGN_FOUNDERS; ++i) {
             const CampaignMember *pc = &creation->draft.party[i];
             int x = 20+145*(int)i;
             creation_portrait(a, pc, x, 111);
@@ -2894,7 +3458,9 @@ static void render_slots(App *a) {
                       slot->status == SAVE_EMPTY ? "EMPTY" : "UNAVAILABLE SAVE");
         label(a, SLOT_LEFT+11, top+8, title, 2, ink);
         if (slot->status == SAVE_OK) {
-            snprintf(title, sizeof(title), "LEVEL %02u    %02u:00 GAME CLOCK", slot->level, slot->hour);
+            if (slot->count > CAMPAIGN_FOUNDERS)
+                snprintf(title,sizeof(title),"LEVEL %02u    %02u:00 GAME CLOCK    PARTY %u",slot->level,slot->hour,slot->count);
+            else snprintf(title, sizeof(title), "LEVEL %02u    %02u:00 GAME CLOCK", slot->level, slot->hour);
             label(a, SLOT_LEFT+35, top+31, title, 1, muted);
         }
     }
@@ -2968,7 +3534,8 @@ static void render_enhanced(App *a) {
                      speaker ? "CLICK TO SPEAK TO %.20s" : "CLICK OR SPACE TO STRIKE %.20s", (const char *)name);
             prompt = object_prompt;
         }
-        else if (aim.wall_switch) prompt = a->message_time > 0 ? a->message : "CLICK OR E TO USE LEVER";
+        else if (aim.wall_switch) prompt = a->message_time > 0 ? a->message
+            : aim.wall_switch->raw[0] == 4 ? "CLICK OR E TO USE KEY" : "CLICK OR E TO USE LEVER";
         else if (usable_door) prompt = "CLICK TO OPERATE DOOR";
         else if (a->message_time > 0) prompt = a->message;
         else if (a->campaign.active && !campaign_party_alive(&a->campaign)) {
@@ -3083,14 +3650,14 @@ static CrosshairTarget classic_interaction_target(App *a, int x, int y) {
 
 static void classic_hud_pointer(App *a, int held_type) {
     ClassicPointer *pointer = &a->classic_pointer;
-    for (unsigned member = 0; member < CAMPAIGN_PARTY; ++member) {
+    for (unsigned member = 0; member < campaign_size(&a->campaign); ++member) {
         for (unsigned hand = 0; hand < PARTY_HANDS; ++hand) {
             const CampaignMember *pc = a->classic_items.active ? &a->classic_items.party[member]
                                                                : &a->campaign.party[member];
             int type = pc->inventory[HAND_RIGHT+hand];
             if (type >= 0)
                 hud_classic_item(&a->inventory_art, &a->game, a->classic_frame, a->palette,
-                                 (unsigned)type, 4+53*(int)member+33*(int)hand, 276);
+                                 (unsigned)type, HUD_PORTRAIT_X+(int)hud_party_offset(member)+33*(int)hand, 276);
         }
     }
     if (!pointer->visible) return;
@@ -3244,44 +3811,159 @@ static void render(App *a) {
     if (a->developer && a->view == EXPLORE && a->map.cells) developer_overlay(a);
 }
 
+/* CODE.2+0x454 and +0x540. Lever, lock and pressure plate groups
+   share material and sound actions. Only locks become inert. */
+static bool maze_action(App *a, const GdCellEvent *event, const uint8_t *actions, unsigned count) {
+    unsigned type = event->raw[0], used = 0;
+    bool chime = false;
+    WorldChange changes[6];
+    if (!count || count > 5 || !(event->raw[1] & 4)) return false;
+    if (type == 2 || type == 4)
+        changes[used++] = (WorldChange){a->level,event->record_offset,WORLD_EVENT_FLAGS,
+                                         type == 4 ? event->raw[1] & ~4u : event->raw[1] ^ 1u};
+    else if (type != 3) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint8_t *op = actions+5*i;
+        unsigned x = op[2], y = op[1];
+        if (op[0] == 5 && op[3] == 184 && !op[4] && !chime) chime = true;
+        else if (op[0] == 4 && !op[3] && !op[4] && x < a->map.width && y < a->map.height
+                 && gd_door_index(&a->map,x,y) < 0)
+            changes[used++] = (WorldChange){a->level,y*a->map.width+x,WORLD_CELL_MATERIAL,0};
+        else return false;
+    }
+    unsigned control_changes = type == 3 ? 0 : 1;
+    if (used <= control_changes || !world_state_commit(&a->world,changes,used)) return false;
+    if (type == 4) world_sound(a,6,1,2);
+    if (type == 2) {
+        unsigned texture = a->map.materials[0][material(a,event->raw[5],event->raw[4])];
+        world_sound(a,audio_switch_offset(texture),1,2);
+    }
+    for (unsigned i = 0; i < used; ++i) apply_world_change(&a->map,changes+i);
+    if (chime) audio_request(&a->audio,184,255,0,0);
+    return true;
+}
+
+#include "zero_step.h"
+
+static bool key_area(unsigned level) {
+    return castle_key_area(level) || level == 0 || (level >= 3 && level <= 6) || level == 1 || level == 18 || level == 8 || level == 10;
+}
+
+#include "castle_step.h"
+
 static void interact_wall_switch(App *a, const GdCellEvent *event) {
     const uint8_t *actions = NULL;
     unsigned count = 0, group = event->raw[2];
+    if (!(event->raw[1] & 4)) return;
+    bool lock = key_area(a->level) && event->raw[0] == 4;
+    if (lock && !campaign_cursor_contains(&a->campaign,&a->game,event->raw[6])) {
+        say(a, a->campaign.cursor_item ? "KEY DOES NOT FIT" : "HOLD A KEY ON THE CURSOR");
+        return;
+    }
     if (group != 255 && (group >= 128 || !gd_area_actions(&a->game, a->level, group, &actions, &count)))
         return;
     WorldChange changes[6] = {{a->level, event->record_offset, WORLD_EVENT_FLAGS, event->raw[1] ^ 1u}};
-    /* Validate the entire group before changing geometry or lever state. */
+    if (a->level == 3 || a->level == 4 || a->level == 29) {
+        if (castle_action(a,event,actions,count)) say(a,lock ? "UNLOCKED" : "LEVER MOVED");
+        return;
+    }
+    if (a->level == 0 && !lock) {
+        if (tower_door_control(a,event,actions,count)) say(a,"LEVER MOVED");
+        return;
+    }
+    if (a->level == 5 || (a->level == 14 && lock)) {
+        if (maze_action(a,event,actions,count)) say(a,lock ? "UNLOCKED" : "LEVER MOVED");
+        return;
+    }
+    if (lock || a->level == 1) {
+        /* Validate both halves of the paired gate and all plate changes
+           before committing the keyhole or moving any door. */
+        WorldDoor *doors[2];
+        unsigned used = 1, total = 0;
+        if (!count || count > 5) return;
+        for (unsigned i = 0; i < count; ++i) {
+            const uint8_t *op = actions+5*i;
+            if (op[3] || op[4]) return;
+            if (!lock && op[0] == 1) {
+                const GdCellEvent *plate = gd_cell_event(&a->map,op[2],op[1]);
+                if (!plate || plate->raw[0] != 3) return;
+                changes[used++] = (WorldChange){a->level,plate->record_offset,WORLD_EVENT_FLAGS,plate->raw[1] & ~4u};
+                continue;
+            }
+            if (op[0] || total == 2) return;
+            int index = active_door(a,op[2],op[1]);
+            if (index < 0) return;
+            WorldDoor *door = door_state(a,(unsigned)index);
+            if (!door || door->moving || (lock && door->fraction != 0) || doorway_occupied(a,(unsigned)index)) {
+                say(a,"DOOR BLOCKED");
+                return;
+            }
+            doors[total++] = door;
+        }
+        if (lock) changes[0].value = event->raw[1] & ~4u;
+        if (!total || !world_state_commit(&a->world,changes,used)) return;
+        for (unsigned i = 0; i < used; ++i) apply_world_change(&a->map,changes+i);
+        /* Op 0 requests OPEN even when the lever itself flips back. */
+        for (unsigned i = 0; i < total; ++i) world_door_set_open(doors[i],true);
+        say(a,lock ? "DOOR UNLOCKED" : "LEVER MOVED");
+        return;
+    }
+    /* Validate the entire group before changing geometry or lever state.
+       At most five actions, including a possible self-disable after toggling. */
+    unsigned used = 1;
+    WorldDoor *toggle = NULL;
+    bool launch = false;
     for (unsigned i = 0; i < count; ++i) {
         const uint8_t *action = actions + i*5;
         unsigned y = action[1], x = action[2];
-        if (x >= a->map.width || y >= a->map.height || gd_door_index(&a->map, x, y) >= 0) return;
-        if (action[0] == 4) {
-            changes[i+1] = (WorldChange){a->level, y*a->map.width+x, WORLD_CELL_MATERIAL, action[3] & 63u};
-        } else if (action[0] == 1) {
-            const GdCellEvent *target = gd_cell_event(&a->map, x, y);
-            if (!target || target->raw[0] != 3) return;
-            changes[i+1] = (WorldChange){a->level, target->record_offset, WORLD_EVENT_FLAGS, target->raw[1] & ~4u};
+        if (x >= a->map.width || y >= a->map.height) return;
+        int door = gd_door_index(&a->map,x,y);
+        const GdCellEvent *target = gd_cell_event(&a->map,x,y);
+        if (action[0] == 3 && a->level == 6 && group == 7 &&
+            x == 59 && y == 62 && !action[3] && action[4] == 4) {
+            if (launch || a->trap.count >= AREA_TRAP_LIMIT) return;
+            launch = true;
+        } else if (action[0] == 2 && (a->level == 6 || (a->level == 14 && group == 0))) {
+            if (door >= 0) {
+                if (toggle || active_door(a,x,y) != door || doorway_occupied(a,(unsigned)door)) return;
+                toggle = door_state(a,(unsigned)door);
+                if (!toggle || toggle->moving) return;
+            } else {
+                if (!target || target->raw[0] != 6) return;
+                changes[used++] = (WorldChange){a->level,target->record_offset,WORLD_EVENT_FLAGS,target->raw[1]^4u};
+            }
+        } else if (action[0] == 4 && door < 0) {
+            changes[used++] = (WorldChange){a->level, y*a->map.width+x, WORLD_CELL_MATERIAL, action[3] & 63u};
+        } else if (action[0] == 1 && door < 0) {
+            if (target == event && a->level == 6) changes[0].value &= ~4u;
+            else {
+                if (!target || target->raw[0] != 3) return;
+                changes[used++] = (WorldChange){a->level, target->record_offset, WORLD_EVENT_FLAGS, target->raw[1] & ~4u};
+            }
         } else {
+            say(a,"UNSUPPORTED SWITCH ACTION");
             return;
         }
     }
-    if (!world_state_commit(&a->world, changes, count+1)) return;
+    if (!world_state_commit(&a->world,changes,used)) return;
+    if (launch) area_trap_launch(&a->trap);
+    if (toggle) world_door_toggle(toggle);
     unsigned x = event->raw[5], y = event->raw[4];
     if (x < a->map.width && y < a->map.height) {
         unsigned material = a->map.cells[y*a->map.width+x] & 63;
         world_sound(a, audio_switch_offset(a->map.materials[0][material]), 1, 2);
     }
-    for (unsigned i = 0; i <= count; ++i) apply_world_change(&a->map, &changes[i]);
+    for (unsigned i = 0; i < used; ++i) apply_world_change(&a->map, &changes[i]);
     say(a, "LEVER MOVED");
 }
 
 static bool offer_party_notice(App *a, unsigned text, unsigned seen) {
-    if (campaign_flag(&a->campaign, seen)) return false;
-    Dialogue next = {.stage = DIALOGUE_REPLY, .text_id = text, .effect_count = 1,
+    if (seen && campaign_flag(&a->campaign, seen)) return false;
+    Dialogue next = {.stage = DIALOGUE_REPLY, .text_id = text, .effect_count = seen != 0,
                      .effects = {{DIALOGUE_SET_FLAG, seen}}};
     if (!gd_text(&a->game, next.text_id, next.text, sizeof(next.text))) return false;
     unsigned alive = 0;
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i)
+    for (unsigned i = 0; i < campaign_size(&a->campaign); ++i)
         if (a->campaign.party[i].hp > 0) ++alive;
     dialogue_party_text(next.text, alive > 1);
     a->dialogue = next;
@@ -3290,14 +3972,152 @@ static bool offer_party_notice(App *a, unsigned text, unsigned seen) {
     return true;
 }
 
+static void church_notice(App *a, unsigned id) {
+    if (id == 12) {
+        for (unsigned i = 0; i < campaign_size(&a->campaign); ++i) {
+            const CampaignMember *m = &a->campaign.party[i];
+            if (m->hp > 0 && (m->classes[0] == 1 || !m->alignment)) {
+                offer_party_notice(a,684,140);
+                return;
+            }
+        }
+        campaign_set_flag(&a->campaign,140);
+        return;
+    }
+    unsigned text = id == 75 ? 766 : id == 23 ? 703 : id == 24 ? 704 : 687;
+    if (id == 14) {
+        for (unsigned i = 0; i < campaign_size(&a->campaign); ++i) {
+            const CampaignMember *member = &a->campaign.party[i];
+            if (member->hp > 0 && (member->classes[0] == 1 ||
+                memchr(member->classes,3,sizeof(member->classes)))) text = 686;
+        }
+    }
+    if (offer_party_notice(a,text,128+id) && text != 686) campaign_roll(&a->campaign,1,4,0,0);
+}
+
+/* Area 12 groups 8 and 10 disable four other notices or plates.
+   Validate the entire group before toggling a door or staging a movie. */
+static bool crypt_group(App *a, unsigned group, bool after_movie) {
+    const uint8_t *actions;
+    unsigned count;
+    if (a->level != 12 || (group != 8 && group != 10)
+        || !gd_area_actions(&a->game,12,group,&actions,&count) || count != 5) return false;
+    WorldChange disabled[4];
+    unsigned used = 0;
+    WorldDoor *door = NULL;
+    bool movie = false, obstructed = false;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint8_t *op = actions + i*5;
+        unsigned x = op[2], y = op[1];
+        if (op[0] == 1) {
+            const GdCellEvent *p = gd_cell_event(&a->map,x,y);
+            if (!p || p->raw[0] != 3 || used == 4) return false;
+            disabled[used++] = (WorldChange){12,p->record_offset,WORLD_EVENT_FLAGS,p->raw[1] & ~4u};
+        } else if (op[0] == 2 && group == 8 && x == 33 && y == 20 && !door) {
+            int index = active_door(a,x,y);
+            if (index < 0) return false;
+            obstructed = doorway_occupied(a,(unsigned)index);
+            door = door_state(a,(unsigned)index);
+            if (!door || door->moving) return false;
+        } else if (op[0] == 11 && group == 10 && op[3] == 7 && !movie) movie = true;
+        else return false;
+    }
+    if (used != 4) return false;
+    if (movie) {
+        if (campaign_flag(&a->campaign,37)) return false;
+        if (!after_movie) {
+            a->pending_cinematic = 7+1;
+            return true;
+        }
+        /* C+0x13db5. Prepare the reward and deactivations before the
+           transfer. Keep the plate usable on media or map failure. */
+        Campaign next = a->campaign;
+        if (!campaign_grant_item(&next,&a->game,110)) {
+            say(a,"FREE PACK SPACE AND STEP ON THE PLATE AGAIN");
+            return false;
+        }
+        WorldState draft = {0};
+        if (!world_state_commit(&draft,a->world.changes,a->world.change_count)
+            || !world_state_commit(&draft,disabled,used)) {
+            world_state_free(&draft);
+            return false;
+        }
+        const AreaArrival arrival = {11,0x28000,0x418000,270};
+        if (!load_area(a,arrival.level,&arrival)) {
+            world_state_free(&draft);
+            say(a,"CANNOT ENTER AREA. CHECK GAME DATA AND RETRY");
+            return false;
+        }
+        free(a->world.changes);
+        a->world.changes = draft.changes;
+        a->world.change_count = draft.change_count;
+        a->world.change_capacity = draft.change_capacity;
+        /* Retain entry time, RNG and flags from the successful load. */
+        memcpy(a->campaign.party,next.party,sizeof(next.party));
+        a->campaign.cursor_item = next.cursor_item;
+        a->campaign.cursor_identified = next.cursor_identified;
+        campaign_set_flag(&a->campaign,37);
+        if (offer_party_notice(a,754,189)) {
+            size_t end = strlen(a->dialogue.text);
+            if (end+1 < sizeof(a->dialogue.text) &&
+                gd_text(&a->game,795,a->dialogue.text+end+1,sizeof(a->dialogue.text)-end-1)) {
+                a->dialogue.text[end] = '\n';
+                format_party_dialogue(a);
+            }
+            for (unsigned i = 0; i < 2; ++i) campaign_roll(&a->campaign,1,4,0,0);
+        }
+        return true;
+    }
+    if (!door || !world_state_commit(&a->world,disabled,used)) return false;
+    for (unsigned i = 0; i < used; ++i) apply_world_change(&a->map,&disabled[i]);
+    if (!obstructed) world_door_toggle(door);
+    return true;
+}
+
+#include "crypt_step.h"
+
 static void dispatch_story_notice(App *a, const GdCellEvent *event) {
     static const struct { unsigned event, text, prerequisite, speaker_class; } notices[] = {
-        {9, 678, 0, 0}, {10, 679, 0x4b, 2}, {28, 712, 0x4b, 0}, {85, 783, 0, 0}
+        {9, 678, 0, 0}, {10, 679, 0x4b, 2}, {13, 685, 0, 3}, {28, 712, 0x4b, 0}, {85, 783, 0, 0}
     };
     if (!(event->raw[1] & 4)) return;
     const uint8_t *actions;
     unsigned count, notice = 0;
+    if (a->level == 10 && event->raw[2] == 3) {
+        chapel_arrival(a);
+        return;
+    }
+    if (a->level == 12 && (event->raw[2] == 8 || event->raw[2] == 10)) {
+        crypt_group(a,event->raw[2],false);
+        return;
+    }
     if (!gd_area_actions(&a->game, a->level, event->raw[2], &actions, &count)) return;
+    if (a->level == 29 && event->raw[2] >= 22 && event->raw[2] <= 28) {
+        relic_entry(a,event->raw[2],actions,count);
+        return;
+    }
+    if (castle_plate(a,event,actions,count)) return;
+    if (a->level == 4 && event->raw[2] != 33) {
+        castle_action(a,event,actions,count);
+        return;
+    }
+    if (a->level == 0) {
+        tower_plate(a,event,actions,count);
+        return;
+    }
+    if (a->level == 5) {
+        maze_action(a,event,actions,count);
+        return;
+    }
+    if (a->level == 1 && count == 2 && actions[0] == 8 && (actions[3] == 86 || actions[3] == 87)
+        && actions[5] == 1 && actions[6] == event->raw[4] && actions[7] == event->raw[5]) {
+        WorldChange plate = {a->level,event->record_offset,WORLD_EVENT_FLAGS,event->raw[1] & ~4u};
+        if (world_state_commit(&a->world,&plate,1)) {
+            apply_world_change(&a->map,&plate);
+            campaign_set_flag(&a->campaign,actions[3]);
+        }
+        return;
+    }
     for (unsigned i = 0; i < count; ++i) {
         const uint8_t *action = actions + 5*i;
         if (action[0] == 12) {
@@ -3310,13 +4130,42 @@ static void dispatch_story_notice(App *a, const GdCellEvent *event) {
         } else return;
     }
     unsigned index = 0;
+    if (a->level == 1 && notice == 32) {
+        for (unsigned i = 0; i < campaign_size(&a->campaign); ++i) {
+            CampaignMember *m = a->campaign.party+i;
+            if (m->hp > 0 && m->race == 5 && campaign_roll(&a->campaign,1,2,0,0) == 1) {
+                offer_party_notice(a,717,0);
+                break;
+            }
+        }
+        return;
+    }
+    if ((a->level == 8 && (notice == 39 || notice == 70 || notice == 72))
+        || (a->level == 1 && (notice == 38 || notice == 68))) {
+        if (count == 2 && actions[5] == 1 && actions[6] == event->raw[4] && actions[7] == event->raw[5]) {
+            WorldChange disable = {a->level,event->record_offset,WORLD_EVENT_FLAGS,event->raw[1] & ~4u};
+            if (!world_state_commit(&a->world,&disable,1)) return;
+            apply_world_change(&a->map,&disable);
+        }
+        unsigned text = notice == 38 ? 723 : notice == 39 ? 724 : 761;
+        if (offer_party_notice(a,text,128+notice)) campaign_roll(&a->campaign,1,4,0,0);
+        return;
+    }
+    if (a->level == 11 && notice == 101) {
+        if (offer_party_notice(a,681,229)) campaign_roll(&a->campaign,1,4,0,0);
+        return;
+    }
+    if ((a->level == 21 && notice == 75) || (a->level == 12 && (notice == 14 || notice == 23 || notice == 24))) {
+        church_notice(a,notice);
+        return;
+    }
     while (index < sizeof(notices)/sizeof(*notices) && notices[index].event != notice) ++index;
     if (index == sizeof(notices)/sizeof(*notices)) return;
     unsigned seen = 0x80 + notice;
     if (campaign_flag(&a->campaign, seen)) return;
     unsigned speaker_class = notices[index].speaker_class;
     bool can_speak = !speaker_class;
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
+    for (unsigned i = 0; i < campaign_size(&a->campaign); ++i) {
         const CampaignMember *member = &a->campaign.party[i];
         if (member->hp <= 0) continue;
         if (memchr(member->classes, (int)speaker_class, sizeof(member->classes))) can_speak = true;
@@ -3343,8 +4192,18 @@ static void dispatch_cell_entry(App *a, double old_x, double old_y) {
     if (!a->campaign.active) return;
     int x = (int)floor(a->x), y = (int)floor(a->y);
     if (x == (int)floor(old_x) && y == (int)floor(old_y)) return;
+    if (a->level == 5) {
+        /* C+0x2dd32. Plates with a matching release group act again on departure. */
+        const GdCellEvent *old = gd_cell_event(&a->map,(int)floor(old_x),(int)floor(old_y));
+        if (old && old->raw[0] == 3 && old->raw[3] != 255 && old->raw[3] == old->raw[2])
+            dispatch_story_notice(a,old);
+    }
     const GdCellEvent *event = gd_cell_event(&a->map, x, y);
     if (!event) return;
+    if ((a->level == 4 || a->level == 6 || a->level == 5) && event->raw[0] == 6 && (event->raw[1] & 4) && !event->raw[6]) {
+        a->yaw = remainder(a->yaw+PI,2*PI);
+        return;
+    }
     if (event->raw[0] == 3) { dispatch_story_notice(a, event); return; }
     if (event->raw[0] != 8) return;
     /* CODE.2+0x2dea5 handles portals entered on foot. */
@@ -3358,28 +4217,132 @@ static bool player_position_clear(const App *a, double x, double y) {
         && !npc_occupies(a, x, y, UINT32_MAX, true);
 }
 
-static bool try_tavern_threshold(App *a, double x, double y) {
+static bool try_area_threshold(App *a, double x, double y) {
     enum { BAROVIA_EXTERIOR = 11 };
-    unsigned destination;
     if (!a->campaign.active) return false;
-    if (a->level == BAROVIA_EXTERIOR) destination = VISTANI_TAVERN_LEVEL;
-    else if (a->level == VISTANI_TAVERN_LEVEL) destination = BAROVIA_EXTERIOR;
-    else return false;
     /* C+0x2d5d0 probes the party's collision rectangle. A type-8 event
        on a wall cell with flag 0x1000 transfers the party on contact. */
     for (unsigned corner = 0; corner < 4; ++corner) {
         int tx = (int)floor(x + ((corner & 1) ? PLAYER_RADIUS : -PLAYER_RADIUS));
         int ty = (int)floor(y + ((corner & 2) ? PLAYER_RADIUS : -PLAYER_RADIUS));
         const GdCellEvent *event = gd_cell_event(&a->map, tx, ty);
-        if (!event || event->raw[0] != 8 || event->raw[6] != destination) continue;
+        if (!event || event->raw[0] != 8) continue;
+        unsigned destination = event->raw[6];
+        bool tavern = (a->level == BAROVIA_EXTERIOR && destination == VISTANI_TAVERN_LEVEL)
+                   || (a->level == VISTANI_TAVERN_LEVEL && destination == BAROVIA_EXTERIOR);
+        /* Level 10 contains several independent interiors. Only the
+           verified thresholds are enabled here. */
+        bool stairs = tx == 42 && ty == 98 && event->raw[8] == 98 && event->raw[9] == 0
+            && ((a->level == BAROVIA_EXTERIOR && destination == 10 && event->raw[7] == 43)
+             || (a->level == 10 && destination == BAROVIA_EXTERIOR && event->raw[7] == 41));
+        bool house = tx == 119 && ty == 108 && event->raw[7] == 119 && event->raw[9] == 0
+            && ((a->level == BAROVIA_EXTERIOR && destination == 10 && event->raw[8] == 109)
+             || (a->level == 10 && destination == BAROVIA_EXTERIOR && event->raw[8] == 107));
+        bool cellar = a->level == 6 && tx == 6 && ty == 63 && destination == 10
+                   && event->raw[7] == 49 && event->raw[8] == 96 && !event->raw[9];
+        bool church = !event->raw[9] && (
+            (a->level == 11 && destination == 21 &&
+                ((tx == 22 && ty == 22 && event->raw[7] == 2 && event->raw[8] == 11) ||
+                 (tx == 34 && ty == 28 && event->raw[7] == 12 && event->raw[8] == 19))) ||
+            (a->level == 21 && destination == 11 &&
+                ((tx == 1 && ty == 11 && event->raw[7] == 21 && event->raw[8] == 22) ||
+                 (tx == 12 && ty == 20 && event->raw[7] == 34 && event->raw[8] == 29))));
+        bool woods = tx == 26 && ty == 1 && !event->raw[9] && a->level == 24
+                  && destination == 5 && event->raw[7] == 21 && event->raw[8] == 62;
+        bool south = a->level == 5 && destination == 24 && tx == 21 && ty == 63
+                  && event->raw[7] == 26 && event->raw[8] == 2 && !event->raw[9];
+        bool library = (a->level == 18 && destination == 1) || (a->level == 1 && (destination == 18 || !destination))
+                    || (a->level == 0 && destination == 1);
+        bool chapel = (tx == 22 && ty == 92 && ((a->level == 11 && destination == 10)
+                    || (a->level == 10 && destination == 11)))
+                    || ((a->level == 8 && destination == 15) || (a->level == 15 && destination == 8));
+        if (!chapel && !library && !tavern && !stairs && !house && !cellar && !church && !woods && !south
+            && !castle_threshold(a->level,event->raw) && !castle_stairs(a->level,destination,tx,ty)) continue;
         uint16_t cell = a->map.cells[ty*a->map.width + tx];
-        if ((cell & 0x1800) == 0x1000 && (cell & 63)) return enter_area_portal(a, event);
+        if ((cell & 0x1800) != 0x1000 || !(cell & 63)) continue;
+        if (church) {
+            if (!enter_area_portal(a,event)) return false;
+            if (destination == 21) church_notice(a,12);
+            return true;
+        }
+        if (!cellar) return enter_area_portal(a, event);
+        /* C+0x18cf5. Preflight the purse before releasing the source map. */
+        unsigned coins;
+        if (!campaign_coin_offer(&a->campaign,&a->game,&coins) || !enter_area_portal(a,event)) return false;
+        campaign_set_flag(&a->campaign,194);
+        if (coins == 15) campaign_set_flag(&a->campaign,209);
+        else if (!campaign_flag(&a->campaign,209) && offer_party_notice(a,776,0))
+            campaign_roll(&a->campaign,1,4,0,0);
+        return true;
+    }
+    return false;
+}
+
+/* The DOS player collision handler tests the first material bank. Only
+   contact with a plain fog wall triggers this, never standing nearby. */
+static bool fog_contact(App *a, double x, double y) {
+    if (!a->campaign.active || !campaign_party_alive(&a->campaign) ||
+        (x == a->x && y == a->y)) return false;
+    if (!isfinite(x) || !isfinite(y) || x < 0 || y < 0 ||
+        x >= a->map.width || y >= a->map.height) return false;
+    for (unsigned corner = 0; corner < 4; ++corner) {
+        int col = (int)floor(x + ((corner & 1) ? PLAYER_RADIUS : -PLAYER_RADIUS));
+        int row = (int)floor(y + ((corner & 2) ? PLAYER_RADIUS : -PLAYER_RADIUS));
+        if (col < 0 || row < 0 || (unsigned)col >= a->map.width || (unsigned)row >= a->map.height)
+            continue;
+        uint16_t cell = a->map.cells[row*a->map.width + col];
+        if ((cell & 0x1800) || !(cell & 63)) continue;
+        unsigned texture = a->map.materials[0][cell & 63];
+        if (texture < 0x242 || texture > 0x247) continue;
+        if (campaign_flag(&a->campaign, 0x3e)) {
+            /* The protected transition has the same target even when the
+               original mist sequence is skipped before its load frame. */
+            AreaArrival target;
+            switch (a->level) {
+            case 8: case 18: case 23: case 24: case 25: case 26: case 31:
+                target = (AreaArrival){17, 0xd8000, 0x238000, 180};
+                break;
+            case 16: case 17:
+                target = (AreaArrival){31, 0x218000, 0x28000, 0};
+                break;
+            default:
+                return false;
+            }
+            if (!load_area(a, target.level, &target)) say(a, "CANNOT ENTER AREA");
+            return true;
+        }
+        for (unsigned i = 0; i < campaign_size(&a->campaign); ++i) {
+            CampaignMember *member = &a->campaign.party[i];
+            int hp = member->hp;
+            if (hp <= 0) continue;
+            campaign_hurt_member(member, campaign_roll(&a->campaign, 1, 2, 0, 0));
+            if (a->developer && a->god) member->hp = hp;
+        }
+        a->yaw = remainder(a->yaw + PI, 2*PI);
+        say(a, campaign_party_alive(&a->campaign) ? "THE MISTS HURT THE PARTY"
+                                               : "PARTY DEFEATED. RESTART THE CAMPAIGN");
+        return true;
+    }
+    return false;
+}
+
+static bool cellar_contact(App *a, double x, double y) {
+    if (a->campaign.active && a->level == 10 && campaign_flag(&a->campaign,194)) {
+        const GdPlacement *p = cellar_hatch(&a->map);
+        if (p && p->frame_offset == 1 && fabs(x*65536-p->x_fixed) <= 0x8fa0
+            && fabs(y*65536-p->y_fixed) <= 0x8fa0) {
+            /* C+0x2cc88 uses a fixed destination and heading. */
+            const AreaArrival back = {6,0x68000,0x3e8000,180};
+            if (!load_area(a,back.level,&back)) say(a,"CANNOT ENTER AREA");
+            return true;
+        }
     }
     return false;
 }
 
 static bool try_player_position(App *a, double x, double y) {
-    if (!player_position_clear(a, x, y)) return try_tavern_threshold(a, x, y);
+    if (!player_position_clear(a, x, y)) return try_area_threshold(a, x, y);
+    if (cellar_contact(a,x,y)) return a->level == 6;
     a->x = x;
     a->y = y;
     return true;
@@ -3397,6 +4360,7 @@ static void move_camera(App *a, double forward, double strafe, double turn, doub
     double vy = (sin(a->yaw)*forward + cos(a->yaw)*strafe) * distance;
     double old_x = a->x, old_y = a->y;
     unsigned old_level = a->level;
+    if (fog_contact(a, a->x+vx, a->y+vy)) return;
     try_player_position(a, a->x+vx, a->y);
     if (a->level == old_level) try_player_position(a, a->x, a->y+vy);
     if (a->level == old_level) dispatch_cell_entry(a, old_x, old_y);
@@ -3420,10 +4384,11 @@ static bool classic_try_motion(App *a, double dx, double dy) {
         unsigned steps = (unsigned)ceil(hypot(dx, dy)*4);
         for (unsigned i = 1; i < steps; ++i) {
             double x = a->x+dx*i/steps, y = a->y+dy*i/steps;
-            if (!player_position_clear(a, x, y)) return try_tavern_threshold(a, x, y);
+            if (!player_position_clear(a, x, y)) return fog_contact(a, x, y) || try_area_threshold(a, x, y);
+            if (cellar_contact(a,x,y)) return true;
         }
     }
-    return try_player_position(a, a->x+dx, a->y+dy);
+    return fog_contact(a, a->x+dx, a->y+dy) || try_player_position(a, a->x+dx, a->y+dy);
 }
 
 static void classic_travel_update(App *a, ClassicHit input, double dt) {
@@ -3519,6 +4484,7 @@ static void click_explore(App *a, SDL_Window *window) {
 }
 
 static void open_inventory(App *a, SDL_Window *window, unsigned member) {
+    if (member >= campaign_size(&a->campaign)) return;
     classic_leave_relative(a, window);
     a->inventory_open = true;
     a->inventory_member = member;
@@ -3538,16 +4504,24 @@ static void close_inventory(App *a, SDL_Window *window) {
     a->inventory_resume_capture = false;
 }
 
-static void reorder_party(App *a) {
+static unsigned swapped_index(unsigned slot, unsigned first, unsigned second) {
+    return slot == first ? second : slot == second ? first : slot;
+}
+
+static void reorder_slots(App *a, unsigned first, unsigned second) {
+    if (first == second || !campaign_swap_slots(&a->campaign,first,second)) return;
+    /* A pending Classic exchange belongs to the previous layout. Cancel it
+       before the next input can commit a draft against reordered owners. */
     classic_cancel_items(a);
-    campaign_swap_members(&a->campaign);
-    uint8_t *portrait = a->hud.portraits[0];
-    a->hud.portraits[0] = a->hud.portraits[1];
-    a->hud.portraits[1] = portrait;
-    a->inventory_member ^= 1;
-    a->spell_member ^= 1;
-    if (a->item_selected) a->selected_member ^= 1;
-    a->character_sheets = (a->character_sheets >> 1)|((a->character_sheets & 1u) << 1);
+    uint8_t *portrait = a->hud.portraits[first];
+    a->hud.portraits[first] = a->hud.portraits[second];
+    a->hud.portraits[second] = portrait;
+    a->inventory_member = swapped_index(a->inventory_member,first,second);
+    a->spell_member = swapped_index(a->spell_member,first,second);
+    if (a->item_selected) a->selected_member = swapped_index(a->selected_member,first,second);
+    unsigned sheets = a->character_sheets;
+    if (((sheets >> first) ^ (sheets >> second)) & 1u)
+        a->character_sheets ^= (1u << first) | (1u << second);
     say(a, "PARTY ORDER CHANGED");
 }
 
@@ -3590,7 +4564,8 @@ static void cast_on_member(App *a, SDL_Window *window, unsigned member) {
     }
     /* Successful party-target dispatch at C+0xa443. */
     if (a->game.sound_bases_available) {
-        unsigned offset = spell == SPELL_ARMOR ? 3 : spell == SPELL_BLUR ? 6 : 16;
+        unsigned offset = spell == SPELL_ARMOR ? 3 : spell == SPELL_BLUR ? 6 :
+                          spell == SPELL_CURE_SERIOUS ? 17 : spell == SPELL_CURE_CRITICAL ? 14 : 16;
         audio_request(&a->audio, a->game.spell_sound_base+offset, 255, 0, 1);
     }
     a->pending_spell = 0;
@@ -3646,14 +4621,22 @@ static bool near_rest_threat(const App *a, const GdPlacement *actor) {
                           hypot(a->map.width, a->map.height), false);
 }
 
-static void rest_for_spells(App *a) {
-    bool blocked = a->level == 29 && a->y >= 66;
-    if (opening_encounter(a) && a->campaign.assassin_hp > 0)
-        blocked |= near_rest_threat(a, &a->map.placements[a->campaign.assassin]);
+static bool rest_blocked(const App *a) {
+    if (area_trap_active(&a->trap)) return true;
+    /* C+0x410c tests the high word of x. C+0x4129 exempts this Barovia
+       rectangle before the original sector and NPC checks. */
+    if (a->level == 29 && a->x >= 66) return true;
+    if (a->level == 11 && a->x >= 4 && a->x < 8 && a->y >= 7 && a->y < 12) return false;
+    if (opening_encounter(a) && a->campaign.assassin_hp > 0
+        && near_rest_threat(a, &a->map.placements[a->campaign.assassin])) return true;
     const NpcArea *area = active_npcs(a);
-    if (area) for (unsigned i = 0; i < area->count && !blocked; ++i)
-        if (live_npc_target(a, i)) blocked = near_rest_threat(a, &a->map.placements[i]);
-    if (blocked || !campaign_party_alive(&a->campaign)) { say(a, "CANNOT REST HERE"); return; }
+    if (area) for (unsigned i = 0; i < area->count; ++i)
+        if (live_npc_target(a, i) && near_rest_threat(a, &a->map.placements[i])) return true;
+    return false;
+}
+
+static void rest_for_spells(App *a) {
+    if (!campaign_party_alive(&a->campaign) || rest_blocked(a)) { say(a, "CANNOT REST HERE"); return; }
     unsigned minutes = campaign_spell_rest_minutes(&a->campaign);
     unsigned copies = campaign_rest_spells(&a->campaign, minutes);
     if (!minutes) { say(a, "NO SPELLS TO PREPARE"); return; }
@@ -3663,6 +4646,7 @@ static void rest_for_spells(App *a) {
 }
 
 static void spellbook_member(App *a, unsigned member) {
+    if (member >= campaign_size(&a->campaign)) return;
     if (a->spell_member != member) { a->spell_member = member; a->spell_tier = 0; }
 }
 
@@ -3674,15 +4658,17 @@ static void click_spellbook(App *a, SDL_Window *window, float screen_x, float sc
     if (screen_x < 0 || screen_y < 0 || screen_x >= SCREEN_W || screen_y >= SCREEN_H) return;
     int x = (int)(screen_x/HUD_SCALE), y = (int)(screen_y/HUD_SCALE);
     if (a->pending_spell) {
-        if (x >= BOOK_LEFT && x < 280 && y >= 70 && y < 96)
+        if (x >= BOOK_LEFT && x < 280 && y >= 70 && y < 70+13*(int)campaign_size(&a->campaign))
             cast_on_member(a, window, (unsigned)((y-70)/13));
         else if (x >= BOOK_LEFT && x < 101 && y >= 151 && y < 160)
             a->pending_spell = 0;
         return;
     }
-    if (y >= 17 && y < 27 && x >= BOOK_LEFT && x < 278)
-        spellbook_member(a, x >= BOOK_LEFT+112);
-    else if (y >= 28 && y < 39 && x >= BOOK_LEFT && x < BOOK_LEFT+20)
+    if (y >= 17 && y < 27 && x >= BOOK_LEFT && x < 278) {
+        unsigned tab = (unsigned)((x-BOOK_LEFT)/spell_tab_width(a));
+        unsigned count = campaign_size(&a->campaign);
+        spellbook_member(a, tab < count ? tab : count-1);
+    } else if (y >= 28 && y < 39 && x >= BOOK_LEFT && x < BOOK_LEFT+20)
         spellbook_tier(a, x < BOOK_LEFT+9 ? -1 : 1);
     else if (y >= 151 && y < 160 && x >= BOOK_LEFT && x < 85)
         rest_for_spells(a);
@@ -3748,9 +4734,17 @@ static bool classic_commit_items(App *a) {
 }
 
 static bool classic_exchange_slot(App *a, unsigned member, unsigned slot) {
+    if (member >= campaign_size(&a->campaign)) return false;
     ClassicItems *items = &a->classic_items;
     ClassicItems previous = *items;
     classic_begin_items(a);
+    if (slot < CAMPAIGN_SLOTS && tome_join(items->item,items->party[member].inventory[slot])) {
+        unsigned flag = (unsigned)items->item-97;
+        if (!classic_commit_items(a)) { *items = previous; return false; }
+        campaign_set_flag(&a->campaign,flag);
+        say(a,"PAGE ADDED TO TOME");
+        return true;
+    }
     if (!campaign_cursor_exchange(&a->game, &items->party[member], slot, &items->item, &items->identified)) {
         *items = previous;
         return false;
@@ -3768,25 +4762,8 @@ static void classic_ground_drop(App *a, int pointer_x) {
     ClassicItems *items = &a->classic_items;
     if (items->item < 0) { a->classic_items = previous; return; }
     unsigned item = (unsigned)items->item;
-    double heading = a->yaw - ((pointer_x-160)/3)*PI/180;
-    if (a->classic_travel.discrete) {
-        double dos_angle = fmod(heading-PI/2+4*PI, 2*PI);
-        heading = floor(dos_angle/(PI/4)+1e-10)*(PI/4)+PI/2;
-    }
-    double dx = cos(heading), dy = sin(heading);
-    /* The 0x18000 request bypasses the vector helper's sub-tile cap. */
-    double x = a->x+1.5*dx, y = a->y+1.5*dy;
-    if (a->classic_travel.discrete) {
-        x = floor(a->x+round(dx))+0.5;
-        y = floor(a->y+round(dy))+0.5;
-    }
-    RayHit hit;
-    double distance = hypot(x-a->x, y-a->y);
-    if (!walkable(a, x, y) || (distance > 0
-        && cast_ray(a, (x-a->x)/distance, (y-a->y)/distance, distance, true, &hit))) {
-        x = a->x;
-        y = a->y;
-    }
+    double x, y;
+    drop_position(a, pointer_x, &x, &y);
     unsigned source = a->classic_pointer.item;
     uint32_t key = source ? a->map.placements[source-1].record_offset : 0;
     unsigned id = spawn_campaign_drop(a, item, items->identified, x, y);
@@ -3830,14 +4807,84 @@ static bool classic_world_click(App *a, SDL_Window *window, int x, int y) {
     return true;
 }
 
+/* C+26018 and C+26b6c check the equipped item and five original
+   predicates, in order. The original does not require a particular area,
+   prior flag, item identification, or placement of the other five items. */
+static bool ending_ready(const App *a, unsigned member, unsigned slot) {
+    if (!a->campaign.active || member >= campaign_size(&a->campaign)
+        || (slot != HAND_RIGHT && slot != HAND_LEFT)) return false;
+    const CampaignMember *pc = &a->campaign.party[member];
+    return pc->hp > 0 && pc->inventory[slot] == 121
+        && pc->hand_ready[slot-HAND_RIGHT] <= a->campaign.combat_tick;
+}
+
+static bool use_ending_item(App *a, unsigned member, unsigned slot) {
+    if (!ending_ready(a,member,slot) || a->pending_cinematic || a->dialogue.stage != DIALOGUE_CLOSED) return false;
+    static const unsigned required[] = {116,92,118,139,119};
+    for (unsigned i = 0; i < sizeof(required)/sizeof(*required); ++i) {
+        if (campaign_carries_item(&a->campaign,&a->game,required[i])) continue;
+        /* Notice 53 has no persistent seen bit. */
+        if (offer_party_notice(a,744,0)) campaign_roll(&a->campaign,1,4,0,0);
+        else say(a,"CANNOT SHOW MESSAGE. CHECK ORIGINAL TEXT DATA");
+        return true;
+    }
+    /* C+13b69 selects movie 10 if any living member lacks status 0x80
+       (a founder). Otherwise the surviving companions see movie 11. */
+    unsigned movie = 11;
+    for (unsigned i = 0; i < campaign_size(&a->campaign); ++i)
+        if (!a->campaign.companion[i] && a->campaign.party[i].hp > 0) movie = 10;
+    a->pending_cinematic = movie+1;
+    return true;
+}
+
+#include "tome_step.h"
+
+static bool use_consumable(App *a, unsigned member, unsigned slot) {
+    if (use_ending_item(a,member,slot)) return true;
+    if (relic_ready(a,member,slot)) {
+        relic_use(a,member,slot);
+        return true;
+    }
+    if (activate_rod(a,member,slot)) return true;
+    CampaignUse result = campaign_use_equipped(&a->campaign, member, slot);
+    if (result == USE_UNAVAILABLE) return false;
+    if (result == USE_FULL_HP) say(a, "ALREADY AT FULL HEALTH");
+    else {
+        if (a->item_selected && a->selected_member == member && a->selected_slot == slot)
+            a->item_selected = a->inventory_item_cursor = false;
+        world_sound(a, 2, 1, 1); /* C+0x25d7f and C+0x272fa. */
+        say(a, "ITEM USED");
+    }
+    return true;
+}
+
+static void use_inventory_hand(App *a, SDL_Window *window, SDL_Keycode key) {
+    if (classic_holding(a)) return;
+    unsigned member = a->inventory_member;
+    const CampaignMember *pc = &a->campaign.party[member];
+    bool right = quest_hand(a,pc,HAND_RIGHT), left = quest_hand(a,pc,HAND_LEFT);
+    if (key == SDLK_U && right && left) {
+        say(a,"Z USE RIGHT HAND   X USE LEFT HAND");
+        return;
+    }
+    unsigned slot = key == SDLK_X || (key == SDLK_U && left) ? HAND_LEFT : HAND_RIGHT;
+    bool used = read_tome(a,window,member,slot) || use_consumable(a,member,slot);
+    if (!used && key == SDLK_U && !right && !left) used = use_consumable(a,member,HAND_LEFT);
+    if (!used) say(a,"NO USABLE ITEM IN HAND");
+    if (a->inventory_open && a->dialogue.stage != DIALOGUE_CLOSED) close_inventory(a,window);
+}
+
 static void classic_click(App *a, SDL_Window *window, ClassicHit hit, bool right) {
     ClassicPointer *pointer = &a->classic_pointer;
+    if ((hit.action == CLASSIC_PORTRAIT || hit.action == CLASSIC_HAND || hit.action == CLASSIC_SPELLBOOK)
+        && (unsigned)hit.member >= campaign_size(&a->campaign)) return;
     if (right) {
         if (classic_holding(a)) classic_cancel_items(a);
         else if (a->pending_spell) { a->pending_spell = 0; say(a, "SPELL CANCELLED"); }
-        else if (hit.action == CLASSIC_HAND
-                 && campaign_use_equipped(&a->campaign, (unsigned)hit.member, HAND_RIGHT+(unsigned)hit.hand))
-            say(a, "ITEM USED");
+        else if (hit.action == CLASSIC_HAND) {
+            unsigned member = (unsigned)hit.member, slot = HAND_RIGHT+(unsigned)hit.hand;
+            if (!read_tome(a,window,member,slot)) use_consumable(a,member,slot);
+        }
         else if (hit.action == CLASSIC_WORLD) classic_attack(a, window, ATTACK_AUTO);
         return;
     }
@@ -3925,13 +4972,17 @@ static void click_inventory(App *a, SDL_Window *window, float x, float y) {
     }
     if (x >= INVENTORY_ACTION_X*HUD_SCALE && x < INVENTORY_ACTION_RIGHT*HUD_SCALE) {
         int row = (int)y/HUD_SCALE;
-        if (row >= 101 && row < 101+10*CAMP_CONTAINERS) open_pack_container(a, (unsigned)(row-101)/10);
+        if (row >= INVENTORY_PAGE_Y && row < INVENTORY_PAGE_Y+INVENTORY_PAGE_H
+            && campaign_size(&a->campaign) > INVENTORY_COLUMNS)
+            a->inventory_member = x < (INVENTORY_ACTION_X+INVENTORY_ACTION_RIGHT)*HUD_SCALE/2 ? 0 : INVENTORY_COLUMNS;
+        else if (row >= 101 && row < 101+10*CAMP_CONTAINERS) open_pack_container(a, (unsigned)(row-101)/10);
         else if (row >= 144 && row < 154) drop_campaign_item(a);
         else if (row >= 163 && row < 174) close_inventory(a, window);
         return;
     }
-    unsigned member = (unsigned)x/(HUD_SCALE*INVENTORY_PANEL_WIDTH);
-    if (member >= CAMPAIGN_PARTY) return;
+    int target = inventory_member_at(a,x);
+    if (target < 0) return;
+    unsigned member = (unsigned)target;
     a->inventory_member = member;
     int col = (int)x/HUD_SCALE%INVENTORY_PANEL_WIDTH, row = (int)y/HUD_SCALE;
     if (col >= 56 && row >= 34 && row < 49) {
@@ -3965,9 +5016,9 @@ static void click_inventory(App *a, SDL_Window *window, float x, float y) {
 }
 
 static void classic_inventory_click(App *a, SDL_Window *window, float x, float y) {
-    if (!a->campaign.cursor_item && x >= 0 && y >= 0 && x < HUD_SCALE*INVENTORY_PANEL_WIDTH*CAMPAIGN_PARTY && y < SCREEN_H
-        && !a->open_container) {
-        unsigned member = (unsigned)x/(HUD_SCALE*INVENTORY_PANEL_WIDTH);
+    int target = inventory_member_at(a,x);
+    if (!a->campaign.cursor_item && target >= 0 && y >= 0 && y < SCREEN_H && !a->open_container) {
+        unsigned member = (unsigned)target;
         int col = (int)x/HUD_SCALE%INVENTORY_PANEL_WIDTH, row = (int)y/HUD_SCALE;
         if (col >= 56 && row >= 34 && row < 49) classic_cancel_items(a);
         else if (!(a->character_sheets & (1u << member))) {
@@ -4238,7 +5289,7 @@ static bool developer_key(App *a, SDL_Keycode key) {
     } else if (!a->campaign.active) return false;
     else if (key == SDLK_F2) a->god = !a->god;
     else if (key == SDLK_F3) {
-        for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i)
+        for (unsigned i = 0; i < campaign_size(&a->campaign); ++i)
             a->campaign.party[i].hp = a->campaign.party[i].max_hp;
         campaign_rest_spells(&a->campaign, 65535);
         say(a, "HP AND PREPARED SPELLS RESTORED");
@@ -4285,6 +5336,11 @@ static void key_event(App *a, SDL_Window *window, SDL_Keycode key) {
     else if (a->slots.mode != SLOTS_CLOSED) slot_key(a, window, key);
     else if (a->creation.stage != CREATION_CLOSED) creation_key(a, window, key);
     else if (a->dialogue.stage != DIALOGUE_CLOSED) {
+        if (a->replacement_choice) {
+            if (key == SDLK_ESCAPE) a->replacement_choice = 0;
+            else if (key >= SDLK_1 && key <= SDLK_4) replace_companion(a,(unsigned)(key-SDLK_1));
+            return;
+        }
         if (key == SDLK_ESCAPE && a->dialogue.party && a->dialogue.stage == DIALOGUE_MENU)
             leave_conversation(a);
         else if (key == SDLK_ESCAPE || key == SDLK_TAB) capture(a, window, false);
@@ -4305,7 +5361,7 @@ static void key_event(App *a, SDL_Window *window, SDL_Keycode key) {
             if (a->pending_spell) a->pending_spell = 0;
             else close_spellbook(a, window);
         } else if (key == SDLK_TAB) a->spellbook_resume_capture = false;
-        else if (key == SDLK_1 || key == SDLK_2) {
+        else if (key >= SDLK_1 && key < SDLK_1+campaign_size(&a->campaign)) {
             unsigned member = (unsigned)(key-SDLK_1);
             if (a->pending_spell) cast_on_member(a, window, member);
             else spellbook_member(a, member);
@@ -4334,15 +5390,36 @@ static void key_event(App *a, SDL_Window *window, SDL_Keycode key) {
             else if (key >= SDLK_1 && key <= SDLK_8) take_container_item(a, key - SDLK_1);
         } else if (key == SDLK_I || key == SDLK_ESCAPE) close_inventory(a, window);
         else if (a->campaign.active) {
-            if (key >= SDLK_1 && key <= SDLK_3) open_pack_container(a, key - SDLK_1);
-            else if (key == SDLK_G) drop_campaign_item(a);
-            else if (key == SDLK_U) {
-                bool used = !classic_holding(a)
-                    && (campaign_use_equipped(&a->campaign, a->inventory_member, HAND_RIGHT)
-                        || campaign_use_equipped(&a->campaign, a->inventory_member, HAND_LEFT));
-                say(a, used ? "ITEM USED" : "NO EQUIPPED CONSUMABLE AVAILABLE");
+            if (key == SDLK_PAGEUP && campaign_size(&a->campaign) > INVENTORY_COLUMNS)
+                a->inventory_member = 0;
+            else if (key == SDLK_PAGEDOWN && campaign_size(&a->campaign) > INVENTORY_COLUMNS)
+                a->inventory_member = INVENTORY_COLUMNS;
+            else if (key >= SDLK_1 && key <= SDLK_3) open_pack_container(a, key - SDLK_1);
+            else if (key == SDLK_K && key_area(a->level) && !a->campaign.cursor_item) {
+                /* Commit the selected pack item to the existing saved cursor. */
+                if (a->classic_items.active && !a->classic_pointer.item && a->classic_items.item >= 0) {
+                    int item = a->classic_items.item;
+                    bool known = a->classic_items.identified;
+                    if (classic_commit_items(a)) {
+                        a->campaign.cursor_item = (unsigned)item+1;
+                        a->campaign.cursor_identified = known;
+                    }
+                } else if (a->item_selected) {
+                    int item = -1;
+                    bool known = false;
+                    CampaignMember *pc = &a->campaign.party[a->selected_member];
+                    if (campaign_cursor_exchange(&a->game,pc,a->selected_slot,&item,&known) && item >= 0) {
+                        a->campaign.cursor_item = (unsigned)item+1;
+                        a->campaign.cursor_identified = known;
+                        a->item_selected = false;
+                    }
+                }
             }
-            else if (key == SDLK_O) reorder_party(a);
+            else if (key == SDLK_G) drop_campaign_item(a);
+            else if (key == SDLK_U || key == SDLK_Z || key == SDLK_X) use_inventory_hand(a,window,key);
+            else if (key == SDLK_O) reorder_slots(a,0,1);
+            else if (key >= SDLK_F1 && key <= SDLK_F4 && campaign_size(&a->campaign) > CAMPAIGN_FOUNDERS)
+                reorder_slots(a,a->inventory_member,(unsigned)(key-SDLK_F1));
             else if (key == SDLK_C) {
                 classic_cancel_items(a);
                 a->character_sheets ^= 1u << a->inventory_member;
@@ -4855,13 +5932,49 @@ static bool application_layout(SDL_Renderer *renderer, bool title) {
         : SDL_SetRenderLogicalPresentation(renderer, SCREEN_W, SCREEN_H, SDL_LOGICAL_PRESENTATION_LETTERBOX);
 }
 
+static void finish_ritual(App *a, unsigned id, IntroExit result) {
+    /* C+0x21935 through C+0x21950. Delay committing the one-shot flag
+       until playback and delivery succeed so a failed drop can be retried. */
+    if (id == 8 && (result == INTRO_COMPLETE || result == INTRO_SKIP) && ritual_ready(a)) {
+        const unsigned reward = 115;
+        if (campaign_grant_item(&a->campaign,&a->game,reward) || place_dialogue_items(a,&reward,1))
+            campaign_set_flag(&a->campaign,68);
+        else say(a,"CANNOT RECEIVE ITEM. FREE SPACE AND PLACE THE LAST ITEM AGAIN");
+    }
+}
+
 static IntroExit play_pending_cinematic(App *a, SDL_Window *window, SDL_Renderer *renderer, bool offscreen) {
     unsigned id = a->pending_cinematic-1;
     IntroExit result = intro_play_movie(&a->game, &a->audio, window, renderer, offscreen, id);
+    /* C+13cae invokes C+ec1c after either ending movie, then C+26bdb
+       requests termination. Keep an unavailable ending retryable. */
+    if ((id == 10 || id == 11) && (result == INTRO_COMPLETE || result == INTRO_SKIP)) {
+        result = intro_play_credits(&a->game,&a->audio,window,renderer,offscreen);
+        if (result != INTRO_ERROR) {
+            a->pending_cinematic = 0;
+            return result == INTRO_QUIT ? INTRO_QUIT : INTRO_FINISHED;
+        }
+    }
     /* Completion effects bind external movie IDs to persistent engine flags. */
     if ((result == INTRO_COMPLETE || result == INTRO_SKIP) && id == 1) campaign_set_flag(&a->campaign, 0x2b);
     if (result == INTRO_ERROR) say(a, "CINEMATIC UNAVAILABLE. CHECK THE ORIGINAL MEDIA");
     a->pending_cinematic = 0;
+    finish_ritual(a,id,result);
+    if (id >= 2 && id <= 5 && a->level == 31 && (result == INTRO_COMPLETE || result == INTRO_SKIP)
+        && !castle_arrival(a,id)) {
+        say(a,"CANNOT ENTER AREA. CHECK GAME DATA AND RETRY");
+        result = INTRO_ERROR;
+    }
+    if (id == 7 && a->level == 12 && (result == INTRO_COMPLETE || result == INTRO_SKIP)
+        && !crypt_group(a,10,true)) result = INTRO_ERROR;
+    if (id == 6 && a->level == 21 && (result == INTRO_COMPLETE || result == INTRO_SKIP)) {
+        /* C+0x13d69 requests this arrival after movie 6. */
+        const AreaArrival arrival = {12,0x178000,0x178000,270};
+        if (!load_area(a,arrival.level,&arrival)) {
+            say(a,"CANNOT ENTER AREA. CHECK GAME DATA AND SPEAK AGAIN");
+            result = INTRO_ERROR;
+        } else church_notice(a,14);
+    }
     audio_select_music(&a->audio, &a->game, a->map.music_track);
     return result;
 }
@@ -4944,7 +6057,8 @@ static bool classic_event(App *a, SDL_Window *window, SDL_Renderer *renderer, SD
         && campaign_party_alive(&a->campaign) && classic_mode_button(pointer->x, pointer->y))
         classic_toggle_steps(a);
     else if (down && (event.button.button == SDL_BUTTON_LEFT || event.button.button == SDL_BUTTON_RIGHT)) {
-        classic_click(a, window, classic_hud_hit(&a->game, pointer->x, pointer->y), event.button.button == SDL_BUTTON_RIGHT);
+        ClassicHit hit = classic_party_hit(&a->game,pointer->x,pointer->y,campaign_size(&a->campaign));
+        classic_click(a, window, hit, event.button.button == SDL_BUTTON_RIGHT);
         if (travel->discrete && pointer->held) {
             ClassicHit direction = pointer->steering ? classic_steer(&a->game, pointer->x, pointer->y)
                                                      : classic_hud_hit(&a->game, pointer->x, pointer->y);
@@ -5832,7 +6946,8 @@ int main(int argc, char **argv) {
     while (a.running) {
         Uint64 frame_start = SDL_GetTicksNS();
         if (a.pending_cinematic) {
-            if (play_pending_cinematic(&a, window, renderer, smoke) == INTRO_QUIT) break;
+            IntroExit movie = play_pending_cinematic(&a,window,renderer,smoke);
+            if (movie == INTRO_QUIT || movie == INTRO_FINISHED) break;
             raw_layout = classic_display(&a);
             if (!SDL_SetWindowMinimumSize(window, CLASSIC_W, CLASSIC_DISPLAY_H)
                 || !application_layout(renderer, raw_layout)) {

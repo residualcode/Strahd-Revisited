@@ -48,11 +48,15 @@ bool hud_load(Hud *hud, GameData *game, const Campaign *campaign, unsigned theme
         }
     }
     free(trim);
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
+    for (unsigned i = 0; i < campaign_size(campaign); ++i) {
         int offset = campaign->party[i].portrait_offset;
         if (offset >= 0)
             next.portraits[i] = load_art(game, 1, game->portrait_base + (unsigned)offset,
                                          HUD_PORTRAIT_W, HUD_PORTRAIT_H * 2);
+        if (campaign->companion[i] && !next.portraits[i]) {
+            hud_free(&next);
+            return false;
+        }
     }
     hud_free(hud);
     *hud = next;
@@ -61,7 +65,7 @@ bool hud_load(Hud *hud, GameData *game, const Campaign *campaign, unsigned theme
 
 void hud_free(Hud *hud) {
     for (unsigned half = 0; half < 2; ++half) free(hud->frame[half]);
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) free(hud->portraits[i]);
+    for (unsigned i = 0; i < PARTY_CAPACITY; ++i) free(hud->portraits[i]);
     *hud = (Hud){0};
 }
 
@@ -85,9 +89,9 @@ static void draw_hud(const Hud *hud, uint32_t *frame, unsigned stride, const uin
     for (unsigned half = 0; half < 2; ++half)
         draw_scanlines(frame + half*(HUD_HEIGHT/source_step)*scale*stride, stride, hud->frame[half],
                        HUD_WIDTH, HUD_HEIGHT/source_step, palette, true, source_step, scale);
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
+    for (unsigned i = 0; i < PARTY_CAPACITY; ++i) {
         if (!hud->portraits[i]) continue;
-        unsigned x = HUD_PORTRAIT_X + i*HUD_PARTY_SPACING;
+        unsigned x = HUD_PORTRAIT_X + hud_party_offset(i);
         unsigned y = 2*HUD_PORTRAIT_Y/source_step;
         draw_scanlines(frame + scale*(y*stride + x), stride, hud->portraits[i],
                        HUD_PORTRAIT_W, 2*HUD_PORTRAIT_H/source_step, palette, false, source_step, scale);
@@ -100,8 +104,8 @@ void hud_draw_art(const Hud *hud, uint32_t *frame, unsigned stride, const uint32
 
 void hud_draw_classic(const Hud *hud, const Campaign *campaign, uint32_t *frame, const uint32_t *palette) {
     draw_hud(hud, frame, HUD_WIDTH, palette, 1, 1);
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
-        unsigned x = HUD_METER_X+i*HUD_PARTY_SPACING;
+    for (unsigned i = 0; i < campaign_size(campaign); ++i) {
+        unsigned x = HUD_METER_X+hud_party_offset(i);
         unsigned rows = hud_health_rows(&campaign->party[i]);
         unsigned first = 2*HUD_PORTRAIT_Y, end = first+2*HUD_PORTRAIT_H;
         for (unsigned y = end-rows; y < end; ++y)
@@ -112,8 +116,8 @@ void hud_draw_classic(const Hud *hud, const Campaign *campaign, uint32_t *frame,
 
 int hud_party_member_at(float x, float y) {
     if (y < 137*HUD_SCALE || y >= (HUD_PORTRAIT_Y + HUD_PORTRAIT_H)*HUD_SCALE) return -1;
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i) {
-        int left = (HUD_PORTRAIT_X - 1 + (int)i*HUD_PARTY_SPACING)*HUD_SCALE;
+    for (unsigned i = 0; i < PARTY_CAPACITY; ++i) {
+        int left = (HUD_PORTRAIT_X - 1 + (int)hud_party_offset(i))*HUD_SCALE;
         if (x >= left && x < left + (HUD_PORTRAIT_W+1)*HUD_SCALE) return (int)i;
     }
     return -1;
@@ -312,11 +316,13 @@ static void inventory_draw_member(const InventoryCanvas *canvas, const CampaignM
 }
 
 void inventory_draw_art(InventoryArt *art, GameData *game, const Campaign *campaign,
-                        uint32_t *frame, unsigned stride, const uint32_t *palette, unsigned sheets) {
+                        uint32_t *frame, unsigned stride, const uint32_t *palette, unsigned sheets, unsigned first) {
     if (!inventory_cache(art, game)) return;
     InventoryCanvas canvas = {art, game, frame, stride, palette};
-    for (unsigned i = 0; i < CAMPAIGN_PARTY; ++i)
-        inventory_draw_member(&canvas, &campaign->party[i], 80*(int)i, (sheets & (1u << i)) != 0);
-    for (unsigned i = CAMPAIGN_PARTY; i < 4; ++i)
-        inventory_blit(&canvas, 2, 2, 80*(int)i, 0, false);
+    for (unsigned panel = 0; panel < 4; ++panel) {
+        unsigned i = first+panel;
+        if (panel < 2 && i < campaign_size(campaign))
+            inventory_draw_member(&canvas, &campaign->party[i], 80*(int)panel, (sheets & (1u << i)) != 0);
+        else inventory_blit(&canvas, 2, 2, 80*(int)panel, 0, false);
+    }
 }

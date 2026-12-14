@@ -213,6 +213,8 @@ static void read_presentation(OriginalTables *t, const uint8_t *data, const uint
         t->celestial_top[i] = signed16(data+0xf96a+2*i);
     }
     t->celestial_heading[15] = t->celestial_heading[14];
+    /* C+ebe2, one heading marker per line in the scrolling credits. */
+    memcpy(t->credit_underline, data+0x6cd8, sizeof(t->credit_underline));
     memcpy(t->solid_sky, data+0xbfe4, sizeof(t->solid_sky));
 
     t->title_positions[1] = (OriginalPosition){code[0x192ff], code[0x19301]};
@@ -284,6 +286,7 @@ bool original_tables_load(OriginalTables *out, const char *directory, char *erro
     }
     memcpy(next.deal, images[0]+199955, sizeof(next.deal));
     read_adventure(&next, images[1]+483108);
+    memcpy(next.roster, images[1]+483108+0xa808, sizeof(next.roster));
     read_presentation(&next, images[1]+483108, images[1]+241444);
     if (!read_roland(&next, images[2], inputs[2].size)) {
         snprintf(error, error_size, "Invalid Roland setup data in A32MT32.DLL");

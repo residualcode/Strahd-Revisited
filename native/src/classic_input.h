@@ -37,6 +37,7 @@ typedef struct {
     bool checked;
 } ClassicCursor;
 
+ClassicHit classic_party_hit(const GameData *game, int x, int y, unsigned members);
 ClassicHit classic_hud_hit(const GameData *game, int x, int y);
 ClassicHit classic_steer(const GameData *game, int x, int y);
 bool classic_mode_button(int x, int y);

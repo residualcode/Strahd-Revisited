@@ -1,30 +1,17 @@
-# MistEngine v0.1.0-alpha · source candidate 4
+# MistEngine v0.2.0-alpha — The Complete Adventure
 
-**Proposed archive** `MistEngine-v0.1.0-alpha-source-rc4.zip`. Compare its SHA-256 with the companion checksum using `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` on Windows.
+Start with two heroes and follow the campaign from the opening encounter to the final battle and credits. This release extends the route beyond Barovia with fog travel, recruitment, new areas, puzzles and the concluding choices. Classic and Enhanced share the same campaign and native save slots.
 
-## Changes in candidate 4
+## Before you play
 
-- Restored the twelve missing pieces of each decorative frame, including both gargoyle faces.
-- Corrected the orientation of the seated skeleton and nearby furniture when turning or walking around them.
-- Restored dialogue panels, still portraits and fonts from the original installation. Long exchanges now have pages and a separate notification area.
-- Fixed the failure after repeatedly asking the travelling Vistani about the price. Added five Woods speaker mappings. Recruitment remains unavailable.
-- The [MIT License](LICENSE) applies to MistEngine-owned implementation material. Third-party notices remain separate.
+- Bring your supported DOS installation and original CD resources. The download contains the engine and its runtime dependencies. Game data and Roland ROMs are excluded.
+- Back up your Saves folder. Older native saves are supported, but earlier engine versions may reject new party saves. Keep several checkpoints as you play.
+- Verify the ZIP against its accompanying SHA-256 checksum. Extract the entire folder before launching.
+- On Apple Silicon with macOS 27.0 or later, open MistEngine.app. The app is ad hoc signed and unnotarized. macOS may block it.
+- On Windows x64, run Play.cmd from the extracted folder. Leave SDL3.dll beside the executable.
 
-Tested on Apple Silicon with external DOS data. Windows x64 compilation was checked separately. Native Windows acceptance is pending. This archive contains source only.
+## What the alpha covers
 
-## Changes in candidate 3
+Automated playthroughs reached the credits with both final decisions in both profiles. Other routes, party combinations, timing and controls can differ from the original. Please report progression problems with the version, platform, profile and steps to reproduce. Keep original game files, saves and personal paths out of reports.
 
-- Restored the two card deals and four choice screens in title character creation.
-- Retained both original scanlines in Enhanced frame and portrait art.
-- Corrected tree overlap and directional scenery changing into unrelated objects.
-- Added mixed-directory discovery for recognized full and split Roland sets and local library discovery.
-- Added optional developer exploration with separate settings and saves.
-
-## Earlier alpha changes
-
-- A source-only build with validated DOS table reads at startup.
-- Graphical first-run setup, editable paths and optional Roland configuration.
-- Paused save, load, options and confirmed exits in both profiles.
-- Immediate audio controls and explicit defaults, plus a direct Classic startup smoke correction.
-
-Start with the [installation guide](native/BUILDING.md) and [known limitations](COMPATIBILITY.md). Original files, optional ROMs and prebuilt runtimes are separate. This is a partial campaign. Keep backups of existing native saves.
+See [installation and controls](README.md), [known limitations](COMPATIBILITY.md) and [third-party notices](THIRD-PARTY-NOTICES.md). MistEngine is an unofficial project.

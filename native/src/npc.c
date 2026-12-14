@@ -25,7 +25,10 @@ NpcDefinition npc_definition(const uint8_t *row, unsigned type) {
         && !(row[0x38] & 0x40) && def.hit_dice && row[0x1e] && row[0x1f]
         && def.directions == 8 && def.walk_frames > 0 && def.walk_frames <= 4
         && def.attack_frames == 3 && def.hit_frames == 1
-        && type != 8 && type != 0xf && type != 0x12 && type != 0x21;
+        && type != 8 && type != 0xf && type != 0x21;
+    /* The single type 8 placement in area 29 uses its own AI and poses. */
+    if (type == 8 && def.initial_flags == 0x10 && def.directions == 1 && def.walk_frames == 4
+        && def.attack_frames == 6 && def.hit_frames == 1 && def.hit_dice == 11) def.supported = true;
     return def;
 }
 
@@ -45,6 +48,24 @@ NpcActor npc_actor_for_placement(const GameData *game, const GdPlacement *record
     return actor;
 }
 
+/* CODE.2+0x18121 runs after loading either fresh or previously visited
+   records. An inert record can become a guard only once. Dead guards
+   retain the hostile disposition and must never roll hit points again. */
+static void enter_crypt(NpcArea *area, GameData *game, GdMap *map, Campaign *campaign) {
+    if (!campaign_flag(campaign,37)) return;
+    for (unsigned i = 0; i < area->count; ++i) {
+        GdPlacement *p = &map->placements[i];
+        if (p->type_id != 78) continue;
+        p->type_id = 1;
+        NpcActor *actor = &area->actors[i];
+        if (actor->disposition != NPC_NONCOMBATANT) continue;
+        *actor = npc_actor_for_placement(game,p,i);
+        actor->awake = true;
+        actor->heading = 0;
+        actor->hp = campaign_roll(campaign,5,8,0,0);
+    }
+}
+
 bool npc_enter(NpcWorld *world, GameData *game, GdMap *map, Campaign *campaign, unsigned level) {
     if (!world->areas) {
         world->areas = calloc(game->levels.count, sizeof(*world->areas));
@@ -59,6 +80,7 @@ bool npc_enter(NpcWorld *world, GameData *game, GdMap *map, Campaign *campaign, 
         if (count != area->count) return false;
         for (unsigned i = 0; i < count; ++i)
             if (area->actors[i].record_offset != map->placements[i].record_offset) return false;
+        if (level == 12) enter_crypt(area,game,map,campaign);
         return true;
     }
     area->actors = count ? calloc(count, sizeof(*area->actors)) : NULL;
@@ -70,8 +92,11 @@ bool npc_enter(NpcWorld *world, GameData *game, GdMap *map, Campaign *campaign, 
         *actor = npc_actor_for_placement(game, &map->placements[i], i);
         if (!actor->def.supported) continue;
         actor->hp = campaign_roll(campaign, actor->def.hit_dice, 8, 0, 0);
+        if (level == 29 && map->placements[i].type_id == 8 && !campaign_flag(campaign,58))
+            actor->disposition = NPC_NONCOMBATANT;
     }
     area->initialized = true;
+    if (level == 12) enter_crypt(area,game,map,campaign);
     return true;
 }
 
@@ -83,6 +108,7 @@ void npc_world_free(NpcWorld *world) {
 
 bool npc_present(const NpcActor *actor, unsigned level, unsigned type, unsigned hour) {
     if (!actor->def.supported || actor->hp <= 0 || actor->disposition == NPC_RELEASED) return false;
+    if (level == 29 && type == 8 && actor->disposition != NPC_HOSTILE) return false;
     /* CODE.2+0x17b64 gates skeletal bats on the two road maps. */
     return type != 6 || (level != 25 && level != 26) || hour <= 4 || hour >= 21;
 }
@@ -140,6 +166,21 @@ bool npc_step_assassin(NpcActor *actor, uint32_t party_x, uint32_t party_y) {
 
 unsigned npc_frame(const NpcActor *actor, unsigned sector) {
     const NpcDefinition *def = &actor->def;
+    if (def->directions == 1 && def->attack_frames == 6) {
+        /* C+2b781, single-facing type 8. Sequence offsets are independent
+           of the viewing sector, including the six relocation frames. */
+        switch (actor->phase) {
+        case NPC_WINDUP: return 4;
+        case NPC_RECOVER: return actor->wait == NPC_RECOVERY_TICKS ? 5 : actor->gait;
+        case NPC_SPECIAL_WINDUP: return 6;
+        case NPC_SPECIAL_RECOVER: return actor->wait == NPC_RECOVERY_TICKS ? 7 : actor->gait;
+        case NPC_RANGED_WINDUP: return 8;
+        case NPC_RANGED_RECOVER: return actor->wait == NPC_RECOVERY_TICKS ? 9 : actor->gait;
+        case NPC_HIT: return actor->alternate_hit ? 11 : 10;
+        case NPC_RELOCATING: return 12+actor->gait;
+        default: return actor->gait;
+        }
+    }
     sector &= 7;
     if (actor->phase == NPC_IDLE) return actor->gait*def->directions + sector;
     unsigned base = def->directions*def->walk_frames;

@@ -3,7 +3,8 @@
 
 #include "game_data.h"
 
-enum { CAMPAIGN_PARTY = 2, CAMPAIGN_SLOTS = 21, CAMPAIGN_DROPS = 4 };
+/* Only the founding pair is authored during character creation. */
+enum { CAMPAIGN_FOUNDERS = 2, CAMPAIGN_PARTY = CAMPAIGN_FOUNDERS, PARTY_CAPACITY = 4, PARTY_TEMPLATES = 10, CAMPAIGN_SLOTS = 21, CAMPAIGN_DROPS = 4 };
 enum {
     PACK_SLOTS = 12, ACCESSORY_LEFT = 12, ACCESSORY_RIGHT,
     HAND_RIGHT, HAND_LEFT, BODY_ARMOR, HEAD_ARMOR, GLOVES, BELT_CONTAINER, BODY_ACCESSORY
@@ -13,7 +14,8 @@ enum { PARTY_CLASSES = 3, PARTY_HANDS = 2, ATTACK_AUTO = -1 };
 enum { STRENGTH, DEXTERITY, CONSTITUTION, INTELLIGENCE, WISDOM, CHARISMA, ATTRIBUTES };
 enum { SPELL_TIERS = 8, SPELLS_PER_TIER = 10, SPELLS_PER_BOOK = SPELL_TIERS*SPELLS_PER_TIER };
 enum { SPELL_MAGE, SPELL_PRIEST, SPELL_BOOKS };
-enum { SPELL_ARMOR = 0, SPELL_MAGIC_MISSILE = 5, SPELL_BLUR = 11, SPELL_CURE_LIGHT = 81 };
+enum { SPELL_ARMOR = 0, SPELL_MAGIC_MISSILE = 5, SPELL_BLUR = 11, SPELL_CURE_LIGHT = 81,
+       SPELL_CURE_SERIOUS = 110, SPELL_CURE_CRITICAL = 120 };
 enum { CREATION_RACES = 6, CREATION_ALIGNMENTS = 6, CREATION_FACES = 17, PORTRAIT_SEX_STRIDE = 23 };
 typedef enum {
     CREATE_FIGHTER, CREATE_CLERIC, CREATE_MAGE, CREATE_FIGHTER_CLERIC, CREATE_FIGHTER_MAGE,
@@ -56,14 +58,20 @@ typedef struct {
 typedef struct {
     bool active, arrived;
     uint32_t random;
-    CampaignMember party[CAMPAIGN_PARTY];
+    CampaignMember party[PARTY_CAPACITY];
+    /* The occupied prefix has exactly two founders (ID zero).
+       Nonzero IDs follow companions through swaps, independent of names.
+       Each is the original roster index plus one. */
+    uint8_t companion[PARTY_CAPACITY];
+    uint16_t departed_mask;
+    CampaignMember departed[PARTY_TEMPLATES];
     uint8_t original_flags[32];
     unsigned cursor_item; /* Item ID plus one, or zero. */
     bool cursor_identified;
     unsigned assassin;
     int assassin_hp;
     uint64_t combat_tick;
-    uint64_t spell_ready; /* One original spell window for this two-member party. */
+    uint64_t spell_ready; /* One original spell window for the active party. */
     double combat_remainder;
     unsigned next_hand;
     unsigned loot;
@@ -72,6 +80,29 @@ typedef struct {
     bool camp_contents_available;
     int16_t camp_contents[CAMP_CONTAINERS][CAMP_CONTAINER_SLOTS];
 } Campaign;
+
+static inline unsigned campaign_size(const Campaign *campaign) {
+    unsigned size = CAMPAIGN_FOUNDERS;
+    for (unsigned i = 0; i < PARTY_CAPACITY && size < PARTY_CAPACITY; ++i)
+        if (campaign->companion[i]) ++size;
+    return size;
+}
+
+bool campaign_template(const GameData *game, unsigned id, CampaignMember *out);
+
+typedef struct {
+    unsigned count, slot;
+    /* At most one extra ground grant can follow a replacement. */
+    unsigned items[CAMPAIGN_SLOTS+1];
+    bool identified[CAMPAIGN_SLOTS+1];
+} PartyTransfer;
+
+/* Apply only to a private campaign until all requested drops have been reserved. */
+bool campaign_join(Campaign *draft, const GameData *game, unsigned id, unsigned replace, PartyTransfer *transfer);
+bool campaign_leave_maze(Campaign *draft, PartyTransfer *transfer);
+bool campaign_supported_companion(unsigned id);
+unsigned campaign_decline_flag(unsigned id);
+bool campaign_recruit_available(const Campaign *campaign, unsigned id);
 
 typedef struct {
     bool usable;
@@ -103,7 +134,7 @@ extern const unsigned campaign_drop_aim[CAMPAIGN_DROPS];
 
 bool campaign_begin(Campaign *campaign, GameData *game, uint32_t seed);
 bool campaign_begin_fresh(Campaign *campaign, GameData *game,
-                          const CampaignMember party[CAMPAIGN_PARTY], uint32_t seed);
+                          const CampaignMember party[CAMPAIGN_FOUNDERS], uint32_t seed);
 bool campaign_creation_class(const GameData *game, unsigned race, CreationClass profession);
 bool campaign_create_member(Campaign *random, const GameData *game, CampaignMember *member,
                             unsigned race, CreationClass profession);
@@ -114,6 +145,15 @@ bool campaign_load_quick_start_assassin(GameData *game, AssassinStart *saved);
 bool campaign_place_opening(Campaign *campaign, GdMap *map, const GameData *game, const AssassinStart *saved);
 bool campaign_has_item(const Campaign *campaign, unsigned type);
 unsigned campaign_count_item(const Campaign *campaign, unsigned type);
+enum { BAROVIAN_COIN = 117 };
+bool campaign_carries_item(const Campaign *campaign, const GameData *game, unsigned item);
+bool campaign_cursor_contains(const Campaign *campaign, const GameData *game, unsigned item);
+/* One visited set spans party, cursor, nested contents and all live drops. */
+typedef struct { bool groups[CAMP_CONTAINERS]; } ContainerOwners;
+bool campaign_owners(const Campaign *campaign, const GameData *game, ContainerOwners *owners);
+bool campaign_ground_owner(const Campaign *campaign, const GameData *game, int type, ContainerOwners *owners);
+bool campaign_coin_offer(const Campaign *campaign, const GameData *game, unsigned *count);
+bool campaign_take_coin(Campaign *campaign, const GameData *game, unsigned remaining);
 bool campaign_take_item(Campaign *campaign, unsigned type);
 bool campaign_grant_item(Campaign *campaign, const GameData *game, unsigned type);
 bool campaign_flag(const Campaign *campaign, unsigned flag);
@@ -124,9 +164,13 @@ bool campaign_stow_item(Campaign *campaign, unsigned type, bool identified);
 bool campaign_stow_member(Campaign *campaign, unsigned member, unsigned type, bool identified);
 bool campaign_cursor_exchange(const GameData *game, CampaignMember *member, unsigned slot,
                               int *item, bool *identified);
+static inline bool tome_join(int held, int target) {
+    return target == 53 && held >= 97 && held <= 100;
+}
 bool campaign_exchange_held(Campaign *campaign, const GameData *game, unsigned member, unsigned slot);
 bool campaign_can_use_equipped(const Campaign *campaign, unsigned member, unsigned slot);
-bool campaign_use_equipped(Campaign *campaign, unsigned member, unsigned slot);
+typedef enum { USE_UNAVAILABLE, USE_CONSUMED, USE_FULL_HP } CampaignUse;
+CampaignUse campaign_use_equipped(Campaign *campaign, unsigned member, unsigned slot);
 bool campaign_move_item(Campaign *campaign, const GameData *game,
                         unsigned from_member, unsigned from_slot, unsigned to_member, unsigned to_slot);
 void campaign_set_item(CampaignMember *member, unsigned slot, int type, bool identified);
@@ -146,9 +190,13 @@ int campaign_strength_damage(const GameData *game, const CampaignMember *member)
 uint32_t campaign_next_level_xp(const GameData *game, const CampaignMember *member, unsigned class_slot);
 unsigned campaign_award_experience(Campaign *campaign, const GameData *game, unsigned type);
 unsigned campaign_save_target(const GameData *game, const CampaignMember *member, CampaignSave kind);
+bool campaign_swap_slots(Campaign *campaign, unsigned first, unsigned second);
 void campaign_swap_members(Campaign *campaign);
 void campaign_advance_combat(Campaign *campaign, double elapsed);
 CampaignHand campaign_hand(const GameData *game, const CampaignMember *member, unsigned hand);
+int campaign_target(Campaign *campaign, bool indoor, unsigned sector);
+int campaign_strike_at(Campaign *campaign, const GameData *game, int type, bool indoor, unsigned sector);
+CampaignAttack campaign_attack_from(Campaign *campaign, const GameData *game, unsigned type, int hand, bool indoor);
 bool campaign_attack_ready(const Campaign *campaign, const GameData *game);
 int campaign_hit_target(const GameData *game, const CampaignMember *member, CampaignHand weapon, int armor_class);
 CampaignAttack campaign_attack(Campaign *campaign, const GameData *game, unsigned type, int hand);
