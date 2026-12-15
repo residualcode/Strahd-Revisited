@@ -44,7 +44,7 @@ static int bank_index(unsigned number) {
 }
 
 bool fm_read_bank(FmBank *bank, const uint8_t *bytes, size_t size) {
-    if (size > MAX_TIMBRE_BYTES) return false;
+    if (!bytes || size > MAX_TIMBRE_BYTES) return false;
     size_t index = 0;
     while (size-index >= 2 && bytes[index] != 255 && bytes[index+1] != 255) {
         if (size-index < 6 || index/6 == FM_BANKS*FM_PROGRAMS) return false;
@@ -114,6 +114,7 @@ static FmChannel default_channel(void) {
 
 bool fm_start(FmMusic *music, XmidiSequence sequence) {
     music->clock = (XmidiClock){0};
+    if (sequence.timbre_count && !sequence.timbres) return false;
     for (unsigned i = 0; i < sequence.timbre_count; ++i)
         if (!fm_patch(&music->bank, sequence.timbres[i*2+1], sequence.timbres[i*2])) return false;
     if (!xmidi_clock_start(&music->clock, sequence, music->rate)) return false;
@@ -123,6 +124,10 @@ bool fm_start(FmMusic *music, XmidiSequence sequence) {
     for (unsigned i = 0; i < 16; ++i) music->channels[i] = default_channel();
     music->age = 0;
     return true;
+}
+
+void fm_tempo(FmMusic *music, unsigned percent) {
+    if (music) xmidi_clock_tempo(&music->clock, percent);
 }
 
 bool fm_active(const FmMusic *music) { return music && xmidi_clock_active(&music->clock); }

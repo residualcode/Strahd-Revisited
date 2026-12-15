@@ -83,7 +83,7 @@ static void area_trap_step(App *a) {
             continue;
         }
         if (a->game.sound_bases_available)
-            audio_request(&a->audio, a->game.spell_sound_base+28, 255, 1, 1);
+            audio_event(&a->audio, "trap", a->game.spell_sound_base+28, 255, 1, 1);
         if (!campaign_party_alive(&a->campaign)) {
             area_trap_clear(trap);
             return;

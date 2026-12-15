@@ -28,7 +28,7 @@ static bool tower_door_control(App *a, const GdCellEvent *trigger, const uint8_t
     }
     if (used && !world_state_commit(&a->world,updates,used)) return false;
     for (unsigned i = 0; i < used; ++i) apply_world_change(&a->map,updates+i);
-    for (unsigned i = 0; i < doors; ++i) if (pending[i]) world_door_toggle(pending[i]);
+    for (unsigned i = 0; i < doors; ++i) if (pending[i]) toggle_door(a,pending[i]);
     if (!plate) {
         unsigned texture = a->map.materials[0][material(a,trigger->raw[5],trigger->raw[4])];
         world_sound(a,audio_switch_offset(texture),1,2);

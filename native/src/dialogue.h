@@ -22,6 +22,8 @@ typedef struct {
     const uint8_t *words; /* Borrowed from GameData. */
     Campaign *party; /* Borrowed while an active campaign conversation is open. */
     unsigned count, text_base, text_id, choice_count, effect_count;
+    /* Staged with the text. Branch previews never touch a playback device. */
+    unsigned score, voice_base, line, voices[DIALOGUE_EFFECTS], voice_count;
     unsigned conversation, art_base, portrait, page;
     bool has_portrait, recruitment_blocked, chapel_key_given;
     unsigned recruit; /* One-based template request, valid within a response only. */

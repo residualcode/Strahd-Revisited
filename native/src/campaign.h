@@ -14,8 +14,9 @@ enum { PARTY_CLASSES = 3, PARTY_HANDS = 2, ATTACK_AUTO = -1 };
 enum { STRENGTH, DEXTERITY, CONSTITUTION, INTELLIGENCE, WISDOM, CHARISMA, ATTRIBUTES };
 enum { SPELL_TIERS = 8, SPELLS_PER_TIER = 10, SPELLS_PER_BOOK = SPELL_TIERS*SPELLS_PER_TIER };
 enum { SPELL_MAGE, SPELL_PRIEST, SPELL_BOOKS };
-enum { SPELL_ARMOR = 0, SPELL_MAGIC_MISSILE = 5, SPELL_BLUR = 11, SPELL_CURE_LIGHT = 81,
-       SPELL_CURE_SERIOUS = 110, SPELL_CURE_CRITICAL = 120 };
+enum { SPELL_ARMOR = 0, SPELL_MAGIC_MISSILE = 5, SPELL_BLUR = 11, SPELL_IMPROVED_IDENTIFY = 12,
+       SPELL_CURE_LIGHT = 81,
+       SPELL_CURE_SERIOUS = 110, SPELL_CURE_CRITICAL = 120, SPELL_HEAL = 130 };
 enum { CREATION_RACES = 6, CREATION_ALIGNMENTS = 6, CREATION_FACES = 17, PORTRAIT_SEX_STRIDE = 23 };
 typedef enum {
     CREATE_FIGHTER, CREATE_CLERIC, CREATE_MAGE, CREATE_FIGHTER_CLERIC, CREATE_FIGHTER_MAGE,
@@ -198,6 +199,7 @@ int campaign_target(Campaign *campaign, bool indoor, unsigned sector);
 int campaign_strike_at(Campaign *campaign, const GameData *game, int type, bool indoor, unsigned sector);
 CampaignAttack campaign_attack_from(Campaign *campaign, const GameData *game, unsigned type, int hand, bool indoor);
 bool campaign_attack_ready(const Campaign *campaign, const GameData *game);
+unsigned campaign_load_band(const Campaign *campaign, const GameData *game, const CampaignMember *member);
 int campaign_hit_target(const GameData *game, const CampaignMember *member, CampaignHand weapon, int armor_class);
 CampaignAttack campaign_attack(Campaign *campaign, const GameData *game, unsigned type, int hand);
 int campaign_roll(Campaign *campaign, unsigned count, unsigned sides, int per_die, int bonus);

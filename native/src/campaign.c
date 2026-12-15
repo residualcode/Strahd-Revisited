@@ -244,7 +244,7 @@ bool campaign_take_item(Campaign *campaign, unsigned type) {
    form a cycle, so reject them before changing the dialogue's draft. */
 typedef struct {
     ContainerOwners owners;
-    unsigned total, cursor, group, slot, sought;
+    unsigned total, cursor, group, slot, sought, half_weight;
     bool nested;
 } Purse;
 
@@ -252,6 +252,7 @@ static bool inspect_contents(const Campaign *campaign, const GameData *game, int
     if (type == -1) return true;
     const uint8_t *item = campaign_item(game, (unsigned)type);
     if (!item) return false;
+    purse->half_weight += item[0x30];
     if (type == (int)purse->sought) {
         ++purse->total;
         return true;
@@ -753,6 +754,23 @@ bool campaign_attack_ready(const Campaign *campaign, const GameData *game) {
     return false;
 }
 
+/* C+fd84, f5f8 and fe44. Include equipment and reachable pack contents.
+   Unlike the payment predicate, a carried cursor belongs to no member.
+   Divide only after summing all half units. No rows beyond STR 18/100. */
+unsigned campaign_load_band(const Campaign *campaign, const GameData *game, const CampaignMember *member) {
+    unsigned strength = member->attributes[STRENGTH], pct = member->exceptional_strength;
+    if (strength < 2 || strength > 18) return 0;
+    if (strength == 18 && pct)
+        strength += pct <= 50 ? 1 : pct <= 75 ? 2 : pct <= 90 ? 3 : pct <= 99 ? 4 : 5;
+    Purse load = {.sought = UINT16_MAX};
+    for (unsigned i = 0; i < CAMPAIGN_SLOTS; ++i)
+        if (!inspect_contents(campaign, game, member->inventory[i], &load)) return 4;
+    const uint16_t *limits = game->original.load_limits[strength-2];
+    for (unsigned i = 0; i < 4; ++i)
+        if (load.half_weight/2 <= limits[i]) return i;
+    return 4;
+}
+
 int campaign_hit_target(const GameData *game, const CampaignMember *member, CampaignHand weapon, int armor_class) {
     /* In C+0xc80c, the definition's unsigned modifier is added to the
        required roll. Strength is subtracted. Preserve the observed signs. */
@@ -794,9 +812,15 @@ CampaignAttack campaign_attack_from(Campaign *campaign, const GameData *game, un
         }
         member->hand_ready[hand] = campaign->combat_tick+weapon.recovery;
         campaign->next_hand = (index+1)%(unsigned)hands;
-        int roll = campaign_roll(campaign, 1, 20, 0, 0);
+        /* C+c85b changes the target. C+c8c1 modifies the die itself
+           before the automatic hit/miss checks, even for an empty hand. */
+        static const int penalty[] = {0, 0, 1, 2, 4};
+        int target = campaign_hit_target(game, member, weapon, signed_byte(npc[0x21]))
+                   + penalty[campaign_load_band(campaign, game, member)];
+        int bonus = member->inventory[BODY_ACCESSORY] == 0x54 ? 3 : 0;
+        int roll = campaign_roll(campaign, 1, 20, bonus, 0);
         outcome.status = ATTACK_MISS;
-        if (physical_hit(roll, campaign_hit_target(game, member, weapon, signed_byte(npc[0x21])))) {
+        if (physical_hit(roll, target)) {
             outcome.status = ATTACK_HIT;
             outcome.damage = campaign_roll(campaign, weapon.dice, weapon.sides, weapon.per_die, weapon.strength_damage);
             /* Ordinary physical resistance at C+0xc910 reduces the result to
@@ -898,6 +922,7 @@ unsigned campaign_spell_planned(const GameData *game, const CampaignMember *memb
 
 bool campaign_spell_supported(unsigned spell) {
     return spell == SPELL_ARMOR || spell == SPELL_MAGIC_MISSILE || spell == SPELL_BLUR
+        || spell == SPELL_IMPROVED_IDENTIFY || spell == SPELL_HEAL
         || spell == SPELL_CURE_LIGHT || spell == SPELL_CURE_SERIOUS || spell == SPELL_CURE_CRITICAL;
 }
 
@@ -943,7 +968,21 @@ CampaignCast campaign_cast_spell(Campaign *campaign, const GameData *game, unsig
         if (target < 0 || (unsigned)target >= campaign_size(campaign) || campaign->party[target].hp <= 0)
             return CAST_INVALID_TARGET;
         CampaignMember *member = &campaign->party[target];
-        if (spell == SPELL_ARMOR) {
+        if (spell == SPELL_IMPROVED_IDENTIFY) {
+            /* C+bef8 calls f238 for the caster's 21 top-level slots.
+               Leave other members, cursor, contents and empty slots alone. */
+            if ((unsigned)target != caster) return CAST_INVALID_TARGET;
+            for (unsigned i = 0; i < CAMPAIGN_SLOTS; ++i) {
+                if (member->inventory[i] < 0 || (member->identified & (1u << i))) continue;
+                member->identified |= 1u << i;
+                ++result->amount;
+            }
+        } else if (spell == SPELL_HEAL) {
+            /* C+a14d. Only the HP portion is represented here. The DOS
+               condition word (mask 0x1c0) is distinct from Armor and Blur. */
+            result->amount = member->max_hp-member->hp;
+            member->hp = member->max_hp;
+        } else if (spell == SPELL_ARMOR) {
             unsigned level = class_level(member, 4);
             member->spell_armor = 8+(level ? level : 1);
             result->amount = (int)member->spell_armor;

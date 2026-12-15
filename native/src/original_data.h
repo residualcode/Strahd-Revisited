@@ -26,6 +26,7 @@ typedef struct {
     uint8_t map_palettes[32], daylight[24], solid_sky[11];
     int celestial_heading[24], celestial_top[24];
     uint16_t xp_thresholds[6][20];
+    uint16_t load_limits[22][5]; /* STR 2..18, then five exceptional bands. */
     int8_t dexterity_armor[20], strength_attack[25], strength_damage[25];
     uint8_t saving_targets[2][4][20];
     uint8_t mage_slots[20][8], priest_slots[20][8], wisdom_bonus[7][8], intelligence_tiers[21];

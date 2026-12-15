@@ -55,7 +55,8 @@ typedef struct {
     XmidiPlayer player;
     XmidiMessage pending;
     uint64_t tick;
-    unsigned rate, phase, tail;
+    uint64_t phase; /* Fractional tick, in units of 1/(rate*100). */
+    unsigned rate, tempo, tail;
     bool next;
 } XmidiClock;
 
@@ -73,6 +74,9 @@ bool xmidi_validate(const XmidiSequence *sequence);
 bool xmidi_start(XmidiPlayer *player, XmidiSequence sequence);
 XmidiResult xmidi_next(XmidiPlayer *player, XmidiMessage *message);
 bool xmidi_clock_start(XmidiClock *clock, XmidiSequence sequence, unsigned rate);
+/* Relative sequence speed. New scores start at 100. The original
+   adventure uses 100..107 and other values are ignored. */
+void xmidi_clock_tempo(XmidiClock *clock, unsigned percent);
 bool xmidi_clock_active(const XmidiClock *clock);
 size_t xmidi_clock_render(XmidiClock *clock, const XmidiOutput *output, void *synth,
                           int16_t *pcm, size_t frames);

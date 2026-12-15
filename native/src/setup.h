@@ -11,7 +11,16 @@ typedef struct {
     bool mute_music, mute_effects, present;
 } AudioDefaults;
 
+/* Stored in this order as one optional, bounded preference record. */
+enum { FX_MASTER, FX_CRT, FX_VIGNETTE, FX_LIGHT, FX_FOG, FX_VOLUME, FX_MODELS, FX_SKY, FX_COUNT };
+typedef struct { unsigned char value[FX_COUNT]; } GraphicsSettings;
+static inline unsigned graphics_max(unsigned index) {
+    static const unsigned char limit[FX_COUNT] = {1, 3, 3, 2, 2, 2, 1, 1};
+    return index < FX_COUNT ? limit[index] : 0;
+}
+
 typedef struct {
+    GraphicsSettings graphics;
     AudioDefaults audio;
     char paths[SETUP_PATHS][SAVE_PATH_SIZE];
     ExperienceProfile profile;
@@ -19,6 +28,10 @@ typedef struct {
 } SetupPreferences;
 
 /* Direct launches without setup retain the legacy profile location. */
+ExperienceProfile preferences_read(const char *settings, const char *original, AudioDefaults *audio,
+                                   GraphicsSettings *graphics);
+bool preferences_write(const char *settings, const char *original, ExperienceProfile profile,
+                       AudioDefaults audio, GraphicsSettings graphics);
 ExperienceProfile defaults_read(const char *settings, const char *original, AudioDefaults *audio);
 bool defaults_write(const char *settings, const char *original, ExperienceProfile profile, AudioDefaults audio);
 bool setup_preferences_read(const char *settings, SetupPreferences *out);

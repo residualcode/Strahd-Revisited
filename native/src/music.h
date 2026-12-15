@@ -18,6 +18,7 @@ const FmPatch *fm_patch(const FmBank *bank, unsigned bank_number, unsigned progr
 FmMusic *fm_create(const GameData *game, unsigned rate);
 void fm_destroy(FmMusic *music);
 bool fm_start(FmMusic *music, XmidiSequence sequence);
+void fm_tempo(FmMusic *music, unsigned percent);
 bool fm_active(const FmMusic *music);
 size_t fm_render(FmMusic *music, int16_t *pcm, size_t frames);
 

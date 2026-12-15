@@ -5,14 +5,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { CAPTION_TOP = 320, CAPTION_LINE = 16, FULL_LIGHT = 8, MAX_VOICE = 1024*1024 };
+enum { CAPTION_TOP = 320, CAPTION_LINE = 16, FULL_LIGHT = 8 };
 
 struct Intro {
     GameData *game;
     Audio *audio;
     Cinematic movie;
-    GdMedia speech;
-    uint8_t *voice, *glyphs;
+    uint8_t *glyphs;
     char caption[2048];
     uint8_t widths[128], transparent;
     unsigned font, glyph_width, glyph_height;
@@ -45,43 +44,12 @@ static void release_intro(Intro *intro, bool retain_title_music) {
     if (!intro) return;
     if (retain_title_music && intro->audio->music_track == 44) audio_clear(intro->audio);
     else audio_stop(intro->audio);
-    gd_close_media(&intro->speech);
     cinematic_close(&intro->movie);
-    free(intro->voice);
     free(intro->glyphs);
     free(intro);
 }
 
 void intro_destroy(Intro *intro) { release_intro(intro, false); }
-
-static uint32_t le32(const uint8_t *p) {
-    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-
-static bool voice_clip(Intro *intro, unsigned id) {
-    if (!intro->speech.stream && !gd_open_media(intro->game, "RES10", &intro->speech)) return false;
-    uint8_t field[4];
-    if (!gd_read_media(&intro->speech, 0, field, sizeof(field))) return false;
-    unsigned count = le32(field);
-    if (id >= count || count > (intro->speech.size-4)/4
-        || !gd_read_media(&intro->speech, 4+(size_t)id*4, field, sizeof(field))) return false;
-    size_t start = le32(field), end = intro->speech.size;
-    if (id+1 < count) {
-        if (!gd_read_media(&intro->speech, 8+(size_t)id*4, field, sizeof(field))) return false;
-        end = le32(field);
-    }
-    if (start < 4+(size_t)count*4 || end <= start || end > intro->speech.size || end-start > MAX_VOICE) return false;
-    uint8_t *bytes = malloc(end-start);
-    if (!bytes) return false;
-    if (!gd_read_media(&intro->speech, start, bytes, end-start)
-        || !audio_play_clip(intro->audio, bytes, end-start)) {
-        free(bytes);
-        return false;
-    }
-    free(intro->voice);
-    intro->voice = bytes;
-    return true;
-}
 
 static void caption(Intro *intro, unsigned id, unsigned font) {
     intro->caption[0] = '\0';
@@ -105,12 +73,14 @@ static void play_cue(Intro *intro, CineCue cue) {
     Audio *audio = intro->audio;
     switch (cue.kind) {
     case CINE_MUSIC:
+        /* C+136fc. Both endings carry command 21, only movie 11 remaps it. */
+        if (intro->sequence[intro->stage].asset == 11 && cue.id == 21) cue.id = 48;
         audio_select_sequence(audio, intro->game, cue.id, cue.argument+1u);
         break;
     case CINE_EFFECT:
         /* The original handler consumes these IDs without issuing a request. */
         if (cue.id != 3 && cue.id != 15 && cue.id != 136 && intro->game->sound_bases_available) {
-            audio_request(audio, intro->game->cinematic_sound_base+cue.id, 255, 0, 1);
+            audio_event(audio, "movie", intro->game->cinematic_sound_base+cue.id, 255, 0, 1);
         }
         break;
     case CINE_CAPTION:
@@ -118,7 +88,7 @@ static void play_cue(Intro *intro, CineCue cue) {
         if (!cue.id) memset(intro->movie.pixels+CAPTION_TOP*CINE_W, 0, (CINE_H-CAPTION_TOP)*CINE_W);
         break;
     case CINE_VOICE:
-        if (audio->enabled && !audio->effects_muted && audio->effects_volume && !voice_clip(intro, cue.id))
+        if (audio->enabled && !audio->effects_muted && audio->effects_volume && !audio_speech(audio,intro->game,cue.id))
             warning(intro, "narration sample", cue.id);
         break;
     }

@@ -80,7 +80,7 @@ static bool vlq(const XmidiSequence *sequence, size_t *offset, uint32_t *value) 
 }
 
 bool xmidi_read(const XmidiSequence *sequence, size_t *offset, XmidiEvent *event) {
-    if (sequence->length > MAX_MUSIC_BYTES) return false;
+    if (!sequence->events || sequence->length > MAX_MUSIC_BYTES) return false;
     const uint8_t *bytes = sequence->events;
     size_t at = *offset;
     XmidiEvent next = {0};
@@ -159,11 +159,21 @@ static bool loop_event(XmidiPlayer *player, XmidiEvent event) {
 
 static bool note_event(XmidiPlayer *player, XmidiEvent event) {
     unsigned kind = event.status & 0xf0;
+    unsigned off = 0x80 | (event.status & 15);
     if (kind == 0x80 || (kind == 0x90 && !event.second)) {
+        /* One explicit release retires one voice. Cancel its next due
+           release without stranding overlapping notes of the same key. */
+        XmidiNote *next = NULL;
         for (unsigned i = 0; i < XMIDI_NOTES; ++i) {
             XmidiNote *note = &player->notes[i];
-            if (note->status == (0x80 | (event.status & 15)) && note->key == event.first) note->status = 0;
+            if (note->status == off && note->key == event.first
+                && (!next || note->tick < next->tick)) next = note;
         }
+        if (next) next->status = 0;
+    } else if (kind == 0xb0 && (event.first == 120 || event.first == 123)) {
+        /* Old expirations must not cut off a new note after a channel stop. */
+        for (unsigned i = 0; i < XMIDI_NOTES; ++i)
+            if (player->notes[i].status == off) player->notes[i].status = 0;
     } else if (kind == 0x90) {
         uint32_t duration = event.duration ? event.duration : 1;
         if (UINT64_MAX-player->tick < duration) return false;
@@ -206,10 +216,14 @@ XmidiResult xmidi_next(XmidiPlayer *player, XmidiMessage *message) {
 }
 
 bool xmidi_clock_start(XmidiClock *clock, XmidiSequence sequence, unsigned rate) {
-    *clock = (XmidiClock){.rate = rate};
+    *clock = (XmidiClock){.rate = rate, .tempo = 100};
     clock->next = rate >= XMIDI_HZ && xmidi_start(&clock->player, sequence)
         && xmidi_next(&clock->player, &clock->pending) == XMIDI_MESSAGE;
     return clock->next;
+}
+
+void xmidi_clock_tempo(XmidiClock *clock, unsigned percent) {
+    if (percent >= 100 && percent <= 107) clock->tempo = percent;
 }
 
 bool xmidi_clock_active(const XmidiClock *clock) {
@@ -218,13 +232,22 @@ bool xmidi_clock_active(const XmidiClock *clock) {
 
 size_t xmidi_clock_render(XmidiClock *clock, const XmidiOutput *output, void *synth,
                           int16_t *pcm, size_t frames) {
+    /* The DOS relative tempo request changes event spacing, not pitch.
+       A fixed denominator preserves sub-tick time across tempo changes. */
+    const uint64_t period = (uint64_t)clock->rate * 100;
+    const unsigned step = XMIDI_HZ * clock->tempo;
     size_t produced = 0;
     while (produced < frames && xmidi_clock_active(clock)) {
         unsigned events = 0;
         while (clock->next && clock->pending.tick <= clock->tick) {
             output->event(synth, clock->pending.event);
-            clock->next = ++events < MAX_EVENTS_PER_FRAME
-                && xmidi_next(&clock->player, &clock->pending) == XMIDI_MESSAGE;
+            clock->next = xmidi_next(&clock->player, &clock->pending) == XMIDI_MESSAGE;
+            /* The budget limits simultaneous events only. An event due
+               on a future frame belongs to the next dispatch batch. */
+            if (++events == MAX_EVENTS_PER_FRAME && clock->next && clock->pending.tick <= clock->tick) {
+                clock->player.invalid = true;
+                clock->next = false;
+            }
             if (!clock->next) {
                 output->finish(synth);
                 clock->tail = clock->rate/4;
@@ -234,17 +257,17 @@ size_t xmidi_clock_render(XmidiClock *clock, const XmidiOutput *output, void *sy
         if (clock->next) {
             /* Render up to, but not including, the frame where the next event is due. */
             uint64_t delta = clock->pending.tick-clock->tick;
-            if (delta <= (clock->phase+count*XMIDI_HZ)/clock->rate)
-                count = (unsigned)((delta*clock->rate-clock->phase+XMIDI_HZ-1)/XMIDI_HZ);
+            if (delta <= (clock->phase+count*step)/period)
+                count = (unsigned)((delta*period-clock->phase+step-1)/step);
         } else {
             if (count > clock->tail) count = clock->tail;
             clock->tail -= count;
         }
         output->pcm(synth, pcm+produced, count);
         produced += count;
-        clock->phase += count*XMIDI_HZ;
-        clock->tick += clock->phase/clock->rate;
-        clock->phase %= clock->rate;
+        clock->phase += count*step;
+        clock->tick += clock->phase/period;
+        clock->phase %= period;
     }
     return produced;
 }

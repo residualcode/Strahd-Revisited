@@ -81,7 +81,7 @@ IntroExit intro_play_credits(GameData *game, Audio *audio, SDL_Window *window,
     texture = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,CINE_W,CINE_H);
     if (!texture || !SDL_SetTextureScaleMode(texture,SDL_SCALEMODE_NEAREST)
         || !SDL_SetRenderLogicalPresentation(renderer,320,240,SDL_LOGICAL_PRESENTATION_INTEGER_SCALE)) goto done;
-    if (game->sound_bases_available) audio_request(audio,game->cinematic_sound_base+17,255,0,1);
+    if (game->sound_bases_available) audio_event(audio,"credits",game->cinematic_sound_base+17,255,0,1);
     uint64_t start = SDL_GetTicksNS();
     unsigned frames = 0;
     for (;;) {
@@ -97,6 +97,8 @@ IntroExit intro_play_credits(GameData *game, Audio *audio, SDL_Window *window,
             }
         }
         if (!offscreen && SDL_GetTicksNS()-start < cinematic_ns(frames)) {
+            /* A credit frame lasts ~55 ms. The mixer queues at most ~46 ms. */
+            if (!audio_pump(audio,game)) audio_close(audio);
             SDL_Delay(4);
             continue;
         }

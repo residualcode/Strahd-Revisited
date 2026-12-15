@@ -535,7 +535,8 @@ static void validate(Setup *setup) {
         }
         setup->install_ok = true;
         if (setup->use_legacy_profile) {
-            setup->prefs->profile = defaults_read(setup->settings, game->directory, &setup->prefs->audio);
+            setup->prefs->profile = preferences_read(setup->settings, game->directory, &setup->prefs->audio,
+                                                     &setup->prefs->graphics);
             setup->use_legacy_profile = false;
         }
         feature_status(setup);

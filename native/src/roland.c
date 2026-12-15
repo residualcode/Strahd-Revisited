@@ -356,6 +356,10 @@ bool roland_start(RolandMusic *music, XmidiSequence sequence) {
     return xmidi_clock_start(&music->clock, sequence, music->rate);
 }
 
+void roland_tempo(RolandMusic *music, unsigned percent) {
+    if (music) xmidi_clock_tempo(&music->clock, percent);
+}
+
 bool roland_active(const RolandMusic *music) {
     return music && xmidi_clock_active(&music->clock);
 }

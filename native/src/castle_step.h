@@ -36,7 +36,7 @@ static bool castle_action(App *a, const GdCellEvent *event, const uint8_t *actio
     if (!world_state_commit(&a->world,changes,used)) return false;
     for (unsigned i = 0; i < used; ++i) apply_world_change(&a->map,changes+i);
     for (unsigned i = 0; i < doors; ++i)
-        world_door_set_open(door_state(a,indices[i]),opened[i]);
+        command_door(a,door_state(a,indices[i]),opened[i]);
     if (type == 4) world_sound(a,6,1,2);
     if (type == 2) world_sound(a,audio_switch_offset(363),1,2);
     return true;

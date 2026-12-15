@@ -4,8 +4,19 @@
 
 #include <SDL3/SDL.h>
 #include <string.h>
+#include <stdlib.h>
 
 enum { MAX_SAMPLE_BYTES = 1024*1024 };
+
+static void record(Audio *audio, SoundAction action, unsigned lane, AudioRequest request) {
+    AudioTrace *trace = audio->trace;
+    if (!trace) return;
+    if (trace->count >= trace->capacity) { ++trace->dropped; return; }
+    trace->events[trace->count++] = (SoundEvent){
+        trace->tick ? *trace->tick : 0, trace->frame, action,
+        audio->music_track, audio->music_sequence, lane, request
+    };
+}
 
 static unsigned le16(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
 static uint32_t le24(const uint8_t *p) { return le16(p) | (uint32_t)p[2] << 16; }
@@ -13,7 +24,7 @@ static uint32_t le32(const uint8_t *p) { return le24(p) | (uint32_t)p[3] << 24; 
 
 static bool entry_payload(const uint8_t *entry, size_t size, unsigned type, size_t limit,
                           const uint8_t **bytes, size_t *length) {
-    if (size < 9 || size-9 > limit || entry[0] != 'E' || entry[1] != 'H' || entry[2] != type
+    if (!entry || size < 9 || size-9 > limit || entry[0] != 'E' || entry[1] != 'H' || entry[2] != type
         || le32(entry+5) != size-9) return false;
     *bytes = entry+9;
     *length = size-9;
@@ -78,13 +89,15 @@ bool audio_music_sequences(const GameData *game, unsigned id, unsigned *sequence
 void audio_configure(Audio *audio, bool enabled, unsigned effects) {
     *audio = (Audio){
         .enabled = enabled, .effects_volume = effects > 100 ? 100 : effects,
-        .music_volume = 100, .music_track = AUDIO_NO_TRACK
+        .gain = 100, .tempo = 100, .music_volume = 100, .music_track = AUDIO_NO_TRACK
     };
 }
 
 bool audio_configure_music(Audio *audio, const GameData *game, MusicBackend backend,
                            const char *rom_dir, const char *library, char *error, size_t error_size) {
     audio_stop(audio);
+    fm_destroy(audio->reserve);
+    audio->reserve = NULL;
     fm_destroy(audio->music);
     roland_destroy(audio->roland);
     audio->music = NULL;
@@ -104,7 +117,7 @@ bool audio_open(Audio *audio) {
     if (!audio->enabled || audio->stream) return true;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { audio->enabled = false; return false; }
     audio->device_initialized = true;
-    const SDL_AudioSpec format = {SDL_AUDIO_S16, 1, AUDIO_RATE};
+    const SDL_AudioSpec format = {SDL_AUDIO_S16, audio->stereo_width ? 2 : 1, AUDIO_RATE};
     audio->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &format, NULL, NULL);
     if (audio->stream && SDL_ResumeAudioStreamDevice(audio->stream)) return true;
     audio_close(audio);
@@ -121,14 +134,39 @@ static void discard_queue(Audio *audio) {
     audio->needs_flush = false;
 }
 
-void audio_clear(Audio *audio) {
-    memset(audio->requests, 0, sizeof(audio->requests));
+void audio_profile(Audio *audio, bool enhanced) {
+    if (audio->enhanced == enhanced) return;
+    if (audio->stereo_width) discard_queue(audio);
+    audio->enhanced = enhanced;
+    audio->voice_pan = 0;
+    for (unsigned i = 0; i < 2; ++i) audio->requests[i].pan = 0;
+}
+
+void audio_cancel_speech(Audio *audio) {
+    if (!audio->speech) return;
+    free(audio->speech);
+    audio->speech = NULL;
     audio->voice = (AudioSample){0};
     if (!music_playing(audio)) discard_queue(audio);
 }
 
+void audio_clear(Audio *audio) {
+    audio->voice_pan = 0;
+    audio->follow = 0;
+    record(audio,SOUND_CLEAR,0,(AudioRequest){0});
+    memset(audio->requests, 0, sizeof(audio->requests));
+    audio->voice = (AudioSample){0};
+    free(audio->speech);
+    audio->speech = NULL;
+    if (!music_playing(audio)) discard_queue(audio);
+}
+
 void audio_stop(Audio *audio) {
+    record(audio,SOUND_STOP,0,(AudioRequest){0});
     audio->music_track = AUDIO_NO_TRACK;
+    audio->music_sequence = audio->music_fade = 0;
+    audio->suspended = false;
+    audio->gain = audio->tempo = 100;
     audio_clear(audio);
 }
 
@@ -137,11 +175,13 @@ void audio_close(Audio *audio) {
     audio->stream = NULL;
     if (audio->device_initialized) SDL_QuitSubSystem(SDL_INIT_AUDIO);
     audio->device_initialized = audio->enabled = false;
+    fm_destroy(audio->reserve);
+    audio->reserve = NULL;
     fm_destroy(audio->music);
     audio->music = NULL;
     roland_destroy(audio->roland);
     audio->roland = NULL;
-    audio_clear(audio);
+    audio_stop(audio);
 }
 
 void audio_mute_effects(Audio *audio, bool mute) {
@@ -150,7 +190,13 @@ void audio_mute_effects(Audio *audio, bool mute) {
 }
 
 bool audio_select_sequence(Audio *audio, const GameData *game, unsigned track, unsigned index) {
-    if (!audio->enabled || (audio->music_track == track && audio->music_sequence == index)) return false;
+    if (!audio->enabled) return false;
+    if (audio->music_track == track && audio->music_sequence == index) {
+        record(audio,SOUND_RETAIN,0,(AudioRequest){0});
+        return false;
+    }
+    audio->suspended = false;
+    audio->gain = audio->tempo = 100;
     XmidiSequence sequence;
     discard_queue(audio);
     audio->music_fade = 0; /* CODE.2 requests a 2,500 ms rise for a new area sequence. */
@@ -160,23 +206,30 @@ bool audio_select_sequence(Audio *audio, const GameData *game, unsigned track, u
             && roland_start(audio->roland, sequence)) {
             audio->music_track = track;
             audio->music_sequence = index;
+            record(audio,SOUND_MUSIC,0,(AudioRequest){.source="roland"});
             return true;
         }
         fprintf(stderr, "Cannot play Roland score %u. Falling back to AdLib music.\n", track);
         roland_destroy(audio->roland);
         audio->roland = NULL;
     }
+    audio->music_track = AUDIO_NO_TRACK;
+    audio->music_sequence = 0;
     if (!xmidi_load(game, track, index, &sequence, NULL)) {
-        audio->music_track = AUDIO_NO_TRACK;
+        record(audio,SOUND_INVALID,0,(AudioRequest){.id=track,.source="score"});
         return false;
     }
-    audio->music_track = track;
-    audio->music_sequence = index;
     if (!audio->music && !audio->music_unavailable) {
         audio->music = fm_create(game, AUDIO_RATE);
         audio->music_unavailable = !audio->music;
     }
-    if (audio->music) fm_start(audio->music, sequence);
+    if (!audio->music || !fm_start(audio->music, sequence)) {
+        record(audio,SOUND_INVALID,0,(AudioRequest){.id=track,.source="adlib"});
+        return false;
+    }
+    audio->music_track = track;
+    audio->music_sequence = index;
+    record(audio,SOUND_MUSIC,0,(AudioRequest){.source="adlib"});
     return true;
 }
 
@@ -184,21 +237,128 @@ bool audio_select_music(Audio *audio, const GameData *game, unsigned track) {
     return audio_select_sequence(audio, game, track, 1);
 }
 
+/* C+28f58 and C+29008 operate independently of the owner's volume.
+   Leave the oscillator rate alone when the XMIDI clock speeds up. */
+void audio_controls(Audio *audio, unsigned gain, unsigned tempo) {
+    if (gain > 100 || tempo < 100 || tempo > 107) return;
+    if (audio->gain == gain && audio->tempo == tempo) return;
+    audio->gain = gain;
+    audio->tempo = tempo;
+    if (audio->roland) roland_tempo(audio->roland,tempo);
+    else fm_tempo(audio->music,tempo);
+    record(audio,SOUND_CONTROL,0,(AudioRequest){.source="gain/tempo",.volume=gain,.id=tempo});
+}
+
+/* C+1f120. Immediate combat start. Returning to the registered exploration
+   sequence resumes its clock with a 2500 ms rise (C+28ae0). A single LA
+   device cannot snapshot its synth, so that path restarts on return. */
+void audio_proximity(Audio *audio, const GameData *game, unsigned distance) {
+    unsigned track = audio->music_track;
+    if (!audio->enabled || track == AUDIO_NO_TRACK || distance > 15) return;
+    unsigned previous = audio->music_sequence;
+    unsigned next = distance <= 1 ? 2 : 1;
+    if (previous != next) {
+        if (audio->roland) {
+            XmidiSequence check;
+            if (!xmidi_load(game,track+game->roland_music_offset,next,&check,NULL)
+                || !audio_select_sequence(audio,game,track,next)) return;
+        } else {
+            if (next == 2) {
+                XmidiSequence combat;
+                if (!xmidi_load(game,track,2,&combat,NULL)) return;
+                if (!audio->reserve) audio->reserve = fm_create(game,AUDIO_RATE);
+                if (!audio->reserve || !fm_start(audio->reserve,combat)) return;
+            } else if (!audio->suspended) {
+                if (!audio_select_music(audio,game,track)) return;
+            }
+            if (next == 2 || audio->suspended) {
+                FmMusic *outgoing = audio->music;
+                audio->music = audio->reserve;
+                audio->reserve = outgoing;
+                audio->suspended = next == 2 && previous == 1;
+                audio->music_sequence = next;
+                audio->tempo = 0; /* Force control delivery to the newly active synth. */
+                discard_queue(audio);
+                record(audio,SOUND_MUSIC,0,(AudioRequest){.source=next == 2 ? "combat" : "resume"});
+            }
+        }
+        audio->music_fade = previous == 2 ? 0 : AUDIO_MUSIC_FADE;
+    }
+    if (distance > 1) audio_controls(audio,101-distance,107-(distance-1)/2);
+    else if (previous != 2) audio_controls(audio,100,100);
+}
+
+static bool speech_entry(Audio *audio, GdMedia *media, unsigned id) {
+    uint8_t field[4];
+    if (!gd_read_media(media, 0, field, sizeof(field))) return false;
+    unsigned count = le32(field);
+    if (id >= count || count > (media->size-4)/4
+        || !gd_read_media(media, 4+(size_t)id*4, field, sizeof(field))) return false;
+    size_t start = le32(field), end = media->size;
+    if (id+1 < count) {
+        if (!gd_read_media(media, 8+(size_t)id*4, field, sizeof(field))) return false;
+        end = le32(field);
+    }
+    if (start < 4+(size_t)count*4 || end <= start || end > media->size || end-start > MAX_SAMPLE_BYTES) return false;
+    uint8_t *bytes = malloc(end-start);
+    if (!bytes) return false;
+    if (!gd_read_media(media, start, bytes, end-start)
+        || !audio_play_clip(audio, bytes, end-start)) {
+        free(bytes);
+        return false;
+    }
+    audio->speech = bytes;
+    return true;
+}
+
+/* Only open optional CD media on a foreground cue. Never retain a handle
+   while waiting for input. The spans borrow the allocation until clear. */
+bool audio_speech(Audio *audio, const GameData *game, unsigned id) {
+    if (!audio->enabled || audio->effects_muted || !audio->effects_volume) return false;
+    GdMedia media = {0};
+    bool played = gd_open_media(game,"RES10",&media) && speech_entry(audio,&media,id);
+    gd_close_media(&media);
+    record(audio,played ? SOUND_CLIP : SOUND_INVALID,0,(AudioRequest){.source="RES10",.id=id,.volume=255});
+    return played;
+}
+
 bool audio_play_clip(Audio *audio, const uint8_t *entry, size_t size) {
+    bool continuation = audio->speech && audio->span >= audio->voice.count;
     if (!audio->enabled || audio->effects_muted || !audio->effects_volume
         || !audio_decode(entry, size, &audio->voice)) return false;
-    if (!music_playing(audio)) discard_queue(audio);
+    if (!continuation && !music_playing(audio)) discard_queue(audio);
+    free(audio->speech);
+    audio->speech = NULL;
     audio->position = audio->span = 0;
     audio->voice_volume = 255;
+    audio->voice_pan = 0;
+    audio->follow = 0;
     return true;
 }
 
 void audio_request(Audio *audio, unsigned id, unsigned volume, unsigned lane, unsigned priority) {
-    if (!audio->enabled || audio->effects_muted || !audio->effects_volume || lane >= 2 || volume > 255) return;
-    AudioRequest *request = &audio->requests[lane];
-    /* The original lets a newer equal-priority request replace this lane. */
-    if (!request->pending || request->priority >= priority)
-        *request = (AudioRequest){id, volume, priority, true};
+    audio_event(audio,"effect",id,volume,lane,priority);
+}
+
+static void enqueue(Audio *audio, const char *source, unsigned id, unsigned volume, unsigned lane,
+                    unsigned priority, int pan) {
+    AudioRequest incoming = {.id=id,.volume=volume,.priority=priority,.pending=true,.source=source,.pan=pan};
+    bool accept = audio->enabled && !audio->effects_muted && audio->effects_volume
+               && lane < 2 && volume <= 255;
+    if (accept && audio->requests[lane].pending && audio->requests[lane].priority < priority) accept = false;
+    record(audio,accept ? SOUND_REQUEST : SOUND_REJECT,lane,incoming);
+    /* C+28110 replaces a tie within a lane. */
+    if (accept) audio->requests[lane] = incoming;
+}
+
+void audio_event(Audio *audio, const char *source, unsigned id, unsigned volume, unsigned lane, unsigned priority) {
+    enqueue(audio,source,id,volume,lane,priority,0);
+}
+
+void audio_direction(Audio *audio, const char *source, unsigned id, unsigned volume, unsigned priority, int pan) {
+    if (!audio->enhanced || !audio->stereo_width) pan = 0;
+    if (pan < -100 || pan > 100) pan = 0;
+    enqueue(audio,source,id,volume,0,priority,pan);
 }
 
 bool audio_door_request(unsigned texture, unsigned distance, unsigned *offset, unsigned *volume) {
@@ -229,14 +389,26 @@ unsigned audio_switch_offset(unsigned texture) {
 }
 
 bool audio_commit(Audio *audio, const GameData *game, unsigned *selected) {
+    if (audio->follow && audio->span >= audio->voice.count) {
+        audio_event(audio,"missile impact",audio->follow-1,255,1,1);
+        audio->follow = 0;
+    }
     const AudioRequest *first = &audio->requests[0], *second = &audio->requests[1];
     if (!first->pending && !second->pending) return false;
-    AudioRequest best = second->pending && (!first->pending || second->priority <= first->priority)
-        ? *second : *first;
+    unsigned lane = second->pending && (!first->pending || second->priority <= first->priority);
+    AudioRequest best = audio->requests[lane];
     memset(audio->requests, 0, sizeof(audio->requests));
-    if (!audio_sample(game, best.id, &audio->voice)) return false;
+    if (!audio_sample(game, best.id, &audio->voice)) {
+        record(audio,SOUND_INVALID,lane,best);
+        return false;
+    }
+    free(audio->speech);
+    audio->speech = NULL;
+    record(audio,SOUND_COMMIT,lane,best);
     audio->position = audio->span = 0;
     audio->voice_volume = best.volume;
+    audio->voice_pan = best.pan;
+    audio->follow = best.follow;
     *selected = best.id;
     return true;
 }
@@ -264,43 +436,67 @@ size_t audio_mix(Audio *audio, int16_t *pcm, size_t frames) {
     return produced;
 }
 
-size_t audio_render(Audio *audio, int16_t *pcm, size_t frames) {
+static size_t render_channels(Audio *audio, int16_t *pcm, size_t frames, bool stereo) {
+    int pan = 0;
+    if (stereo && audio->enhanced && audio->stereo_width <= 100)
+        pan = audio->voice_pan*(int)audio->stereo_width*40/10000;
     size_t produced = 0;
     while (produced < frames) {
         size_t count = frames-produced < AUDIO_CHUNK ? frames-produced : AUDIO_CHUNK;
-        int16_t *output = pcm+produced;
-        size_t effects = audio_mix(audio, output, count);
-        int16_t music[AUDIO_CHUNK];
+        int16_t effect[AUDIO_CHUNK], music[AUDIO_CHUNK];
+        size_t effects = audio_mix(audio, effect, count);
         size_t score = 0;
         if (music_playing(audio))
             score = audio->roland ? roland_render(audio->roland, music, count) : fm_render(audio->music, music, count);
-        for (size_t i = 0; i < score; ++i) {
-            int dry = i < effects ? output[i] : 0;
-            int wet = audio->music_muted ? 0 : music[i]*(int)audio->music_volume/100;
-            if (audio->music_fade < AUDIO_MUSIC_FADE)
-                wet = wet*(int)audio->music_fade++/AUDIO_MUSIC_FADE;
-            output[i] = (int16_t)((3*dry+wet)/4);
-        }
         size_t rendered = effects > score ? effects : score;
+        for (size_t i = 0; i < rendered; ++i) {
+            int dry = i < effects ? effect[i] : 0;
+            int left = pan > 0 ? dry*(100-pan)/100 : dry;
+            int right = pan < 0 ? dry*(100+pan)/100 : dry;
+            if (i < score) {
+                int wet = audio->music_muted ? 0 : music[i]*(int)audio->music_volume/100;
+                if (audio->gain != 100) wet = wet*(int)audio->gain/100;
+                if (audio->music_fade < AUDIO_MUSIC_FADE)
+                    wet = wet*(int)audio->music_fade++/AUDIO_MUSIC_FADE;
+                left = (3*left+wet)/4;
+                right = (3*right+wet)/4;
+            }
+            if (stereo) {
+                pcm[2*(produced+i)] = (int16_t)left;
+                pcm[2*(produced+i)+1] = (int16_t)right;
+            } else pcm[produced+i] = (int16_t)left;
+        }
         produced += rendered;
         if (rendered < count) break;
     }
+    if (audio->trace) audio->trace->frame += produced;
     return produced;
+}
+
+size_t audio_render(Audio *audio, int16_t *pcm, size_t frames) {
+    return render_channels(audio,pcm,frames,false);
+}
+
+size_t audio_stereo(Audio *audio, int16_t *pcm, size_t frames) {
+    return render_channels(audio,pcm,frames,true);
 }
 
 bool audio_pump(Audio *audio, const GameData *game) {
     if (!audio->stream) return true;
     unsigned selected;
-    if (audio_commit(audio, game, &selected) && !music_playing(audio)) {
+    bool continuation = audio->follow && audio->span >= audio->voice.count;
+    if (audio_commit(audio, game, &selected) && !continuation && !music_playing(audio)) {
         if (!SDL_ClearAudioStream(audio->stream)) return false;
         audio->needs_flush = false;
     }
     int bytes = SDL_GetAudioStreamQueued(audio->stream);
     if (bytes < 0) return false;
-    int16_t pcm[AUDIO_CHUNK];
-    while (bytes <= (AUDIO_QUEUE-AUDIO_CHUNK)*(int)sizeof(*pcm)) {
-        size_t frames = audio_render(audio, pcm, AUDIO_CHUNK);
-        int count = (int)(frames*sizeof(*pcm));
+    int16_t pcm[2*AUDIO_CHUNK];
+    bool stereo = audio->stereo_width != 0;
+    int stride = (stereo ? 2 : 1)*(int)sizeof(*pcm);
+    while (bytes <= (AUDIO_QUEUE-AUDIO_CHUNK)*stride) {
+        size_t frames = render_channels(audio,pcm,AUDIO_CHUNK,stereo);
+        int count = (int)frames*stride;
         if (count && !SDL_PutAudioStreamData(audio->stream, pcm, count)) return false;
         if (count) audio->needs_flush = true;
         bytes += count;

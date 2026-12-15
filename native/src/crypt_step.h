@@ -47,7 +47,7 @@ static bool castle_plate(App *a, const GdCellEvent *trigger, const uint8_t *acti
     }
     if (used && !world_state_commit(&a->world,updates,used)) return true;
     for (unsigned i = 0; i < used; ++i) apply_world_change(&a->map,updates+i);
-    if (door && !blocked) world_door_toggle(door);
+    if (door && !blocked) toggle_door(a,door);
     if (notice && offer_party_notice(a,698,147)) campaign_roll(&a->campaign,1,4,0,0);
     return true;
 }

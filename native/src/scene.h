@@ -62,6 +62,21 @@ SceneHit scene_pick(const Scene *scene, unsigned area, const SceneCamera *camera
                     GameData *game, const GdMap *map, double forward_limit);
 SceneHit scene_pick_at(const Scene *scene, unsigned area, const SceneCamera *camera,
                        GameData *game, const GdMap *map, double forward_limit, double x, double y);
+/* Caller-owned sort space. Zero initialize and free storage with free().
+   Optional visible surface depths are tightly packed at camera width. */
+typedef struct {
+    void *storage;
+    unsigned capacity;
+    /* Optional render-only 3x indexed view. Picks always use the DOS pose. */
+    const GdSprite *replacement;
+    unsigned placement;
+} SceneWorkspace;
+void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *camera,
+                uint32_t *pixels, size_t stride, const SceneOccluder *walls,
+                const float *pitched_depth, GameData *game, const GdMap *map, unsigned palette,
+                const uint16_t light[SCENE_LIGHT_MAX+1],
+                SceneWorkspace *workspace, float *surface_depth);
+
 void scene_draw(const Scene *scene, unsigned area, const SceneCamera *camera,
                 uint32_t *pixels, size_t stride, const SceneOccluder *walls,
                 const float *pitched_depth, GameData *game, const GdMap *map, unsigned palette,

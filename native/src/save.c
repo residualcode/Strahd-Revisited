@@ -283,8 +283,8 @@ const char *profile_name(ExperienceProfile profile) {
 }
 
 /* The optional final line is fixed-width. Old files end immediately. */
-static bool read_audio_defaults(FILE *file, AudioDefaults *out) {
-    char line[18];
+static bool read_audio_defaults(FILE *file, AudioDefaults *out, GraphicsSettings *graphics) {
+    char line[17];
     size_t n = fread(line, 1, sizeof(line), file);
     if (ferror(file)) return false;
     if (!n) return true;
@@ -296,26 +296,65 @@ static bool read_audio_defaults(FILE *file, AudioDefaults *out) {
     unsigned effects = (line[10]-'0')*100 + (line[11]-'0')*10 + line[12]-'0';
     if (music > 100 || effects > 100) return false;
     *out = (AudioDefaults){music, effects, line[14]=='1', line[15]=='1', true};
+    /* The seventh legacy digit belonged to text. Never interpret it as
+       an enabled model. Optional trailing digits are an indivisible pair. */
+    enum { LEGACY = 17, EXTENDED = 19 };
+    char record[EXTENDED+1];
+    n = fread(record, 1, sizeof(record), file);
+    if (ferror(file)) return false;
+    if (!n) return true;
+    if ((n != LEGACY && n != EXTENDED) || memcmp(record,"graphics=",9) || record[n-1]!='\n'
+        || (record[15]!='0' && record[15]!='1')) return false;
+    for (unsigned i = 0; i < FX_COUNT; ++i) {
+        if (i >= FX_MODELS && n == LEGACY) {
+            graphics->value[i] = 0;
+            continue;
+        }
+        unsigned digit = (unsigned)(record[9+i+(i>=FX_MODELS)]-'0');
+        if (digit > graphics_max(i)) return false;
+        graphics->value[i] = (unsigned char)digit;
+    }
     return true;
 }
 
-static bool write_audio_defaults(FILE *file, AudioDefaults audio) {
-    return !audio.present || (audio.music <= 100 && audio.effects <= 100 &&
-        fprintf(file, "audio=%03u,%03u,%d%d\n", audio.music, audio.effects, audio.mute_music, audio.mute_effects) == 17);
+static bool write_audio_defaults(FILE *file, AudioDefaults audio, GraphicsSettings graphics) {
+    bool any = false;
+    for (unsigned i = 0; i < FX_COUNT; ++i) {
+        if (graphics.value[i] > graphics_max(i)) return false;
+        any |= graphics.value[i] != 0;
+    }
+    if (!audio.present) return !any;
+    if (audio.music > 100 || audio.effects > 100 ||
+        fprintf(file, "audio=%03u,%03u,%d%d\n", audio.music, audio.effects, audio.mute_music, audio.mute_effects) != 17) return false;
+    if (!any) return true;
+    if (fputs("graphics=", file) < 0) return false;
+    for (unsigned i = 0; i < FX_MODELS; ++i)
+        if (fputc('0'+graphics.value[i], file) == EOF) return false;
+    if (fputc('0',file)==EOF) return false;
+    if ((graphics.value[FX_MODELS] || graphics.value[FX_SKY])
+        && fprintf(file,"%u%u",(unsigned)graphics.value[FX_MODELS],(unsigned)graphics.value[FX_SKY])!=2) return false;
+    return fputc('\n',file)!=EOF;
 }
 
 ExperienceProfile defaults_read(const char *settings, const char *original, AudioDefaults *audio) {
+    return preferences_read(settings, original, audio, NULL);
+}
+
+ExperienceProfile preferences_read(const char *settings, const char *original, AudioDefaults *audio,
+                       GraphicsSettings *graphics) {
     char path[SAVE_PATH_SIZE];
     if (!profile_path(settings, original, false, path) || file_status(path) != SAVE_OCCUPIED)
         return PROFILE_ENHANCED;
     FILE *file = open_read(path);
     if (!file) return PROFILE_ENHANCED;
     char line[16];
+    GraphicsSettings effects = {0};
     AudioDefaults value = {0};
     bool ok = fgets(line, sizeof(line), file) && (!strcmp(line, "classic\n") || !strcmp(line, "enhanced\n"))
-        && read_audio_defaults(file, &value);
+        && read_audio_defaults(file, &value, &effects);
     if (fclose(file)) ok = false;
     if (ok && audio) *audio = value;
+    if (ok && graphics) *graphics = effects;
     return ok && line[0] == 'c' ? PROFILE_CLASSIC : PROFILE_ENHANCED;
 }
 
@@ -328,6 +367,11 @@ bool profile_write(const char *settings, const char *original, ExperienceProfile
 }
 
 bool defaults_write(const char *settings, const char *original, ExperienceProfile profile, AudioDefaults audio) {
+    return preferences_write(settings, original, profile, audio, (GraphicsSettings){0});
+}
+
+bool preferences_write(const char *settings, const char *original, ExperienceProfile profile, AudioDefaults audio,
+                       GraphicsSettings graphics) {
     char path[SAVE_PATH_SIZE], temporary[SAVE_PATH_SIZE];
     if (!profile_path(settings, original, true, path)) return false;
     SaveResult status = file_status(path);
@@ -335,7 +379,7 @@ bool defaults_write(const char *settings, const char *original, ExperienceProfil
     FILE *file = open_temp(path, temporary);
     if (!file) return false;
     const char *value = profile == PROFILE_CLASSIC ? "classic\n" : "enhanced\n";
-    bool ok = fputs(value, file) >= 0 && write_audio_defaults(file, audio);
+    bool ok = fputs(value, file) >= 0 && write_audio_defaults(file, audio, graphics);
     if (fflush(file)) ok = false;
     if (fclose(file)) ok = false;
     if (ok) ok = publish(temporary, path, true) == SAVE_OK;
@@ -392,7 +436,7 @@ bool setup_preferences_read(const char *settings, SetupPreferences *out) {
         ok = backend < sizeof(setup_music)/sizeof(*setup_music);
         if (ok) value.backend = (MusicBackend)backend;
     }
-    ok = ok && *value.paths[SETUP_GAME] && read_audio_defaults(file, &value.audio);
+    ok = ok && *value.paths[SETUP_GAME] && read_audio_defaults(file, &value.audio, &value.graphics);
     if (fclose(file)) ok = false;
     if (ok) *out = value;
     return ok;
@@ -421,7 +465,7 @@ bool setup_preferences_write(const char *settings, const SetupPreferences *prefs
     if (ok)
         ok = fprintf(file, "profile=%s\nmusic=%s\n",
                      prefs->profile == PROFILE_CLASSIC ? "classic" : "enhanced",
-                     setup_music[prefs->backend]) >= 0 && write_audio_defaults(file, prefs->audio);
+                     setup_music[prefs->backend]) >= 0 && write_audio_defaults(file, prefs->audio, prefs->graphics);
     if (fflush(file)) ok = false;
     if (fclose(file)) ok = false;
     if (ok) ok = publish(temporary, path, true) == SAVE_OK;
@@ -900,7 +944,7 @@ static bool change_valid(const WorldChange *change, const GameData *game, const 
                 unsigned mask = event->raw[0] == 3 ? 4u : event->raw[0] == 2 ? 1u : 0u;
                 if ((change->area_id == 6 || change->area_id == 29) && event->raw[0] == 2) mask |= 4;
                 if ((change->area_id == 4 || change->area_id == 6) && event->raw[0] == 6) mask = 4;
-                if (((change->area_id >= 3 && change->area_id <= 6) || change->area_id == 1 || change->area_id == 0
+                if ((change->area_id <= 7
                      || change->area_id == 9 || change->area_id == 14 || change->area_id == 31
                      || change->area_id == 18 || change->area_id == 8 || change->area_id == 10)
                     && event->raw[0] == 4)

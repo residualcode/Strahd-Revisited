@@ -10,7 +10,7 @@ static void relic_entry(App *a, unsigned group, const uint8_t *actions, unsigned
         int door = active_door(a,actions[2],actions[1]);
         if (door < 0) return;
         WorldDoor *state = door_state(a,(unsigned)door);
-        if (state) world_door_set_open(state,!actions[0]);
+        if (state) command_door(a,state,!actions[0]);
         return;
     }
     if (group != 28 || count != 3 || actions[0] != 11 || actions[3] != 11
@@ -83,7 +83,7 @@ static bool relic_drop(App *a, NpcActor *actor) {
     a->world.change_count = draft.change_count;
     a->world.change_capacity = draft.change_capacity;
     for (unsigned i = 0; i < used; ++i) apply_world_change(&a->map,changes+i);
-    for (unsigned i = 0; i < 3; ++i) world_door_set_open(door_state(a,doors[i]),true);
+    for (unsigned i = 0; i < 3; ++i) command_door(a,door_state(a,doors[i]),true);
     campaign_set_flag(&a->campaign,81);
     return true;
 }
@@ -126,7 +126,12 @@ static void relic_use(App *a, unsigned member, unsigned slot) {
             actor->hp = lethal ? 0 : actor->hp-2;
             if (actor->phase != NPC_RELOCATING) actor->phase = NPC_HIT;
             actor->wait = 2;
-            npc_sound(a,8,lethal ? 0x43 : 0x41);
+            if (lethal && a->audio.enabled) {
+                /* C+e459 restores the area score after the final encounter. */
+                audio_stop(&a->audio);
+                audio_select_music(&a->audio,&a->game,a->map.music_track);
+            }
+            creature_sound(a,8,lethal ? 0x43 : 0x41,&a->map.placements[i]);
             if (lethal) {
                 a->map.placements[i].hidden = true;
                 unsigned levels = campaign_award_experience(party,&a->game,8);

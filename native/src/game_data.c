@@ -391,6 +391,7 @@ bool gd_open_with_original(GameData *game, const char *directory, const char *or
             game->spell_sound_base = le16(init.bytes + 0x18);
             game->sound_bases_available = true;
             /* The original dialogue interpreter adds both INIT words to the conversation ID. */
+            game->speech_base = le16(init.bytes + 0x20);
             game->dialogue_art_base = le16(init.bytes + 0x1e);
             game->dialogue_base = game->dialogue_art_base + le16(init.bytes + 0x22);
             game->dialogue_base_available = true;

@@ -25,18 +25,49 @@ typedef struct {
 typedef struct {
     unsigned id, volume, priority;
     bool pending;
+    int pan;
+    unsigned follow; /* Deferred impact ID plus one, zero for single effects. */
+    const char *source; /* Static label, never a path or a borrowed asset. */
 } AudioRequest;
+
+/* Optional caller-owned diagnostic storage. No file I/O or callbacks in
+   dispatch. Frame counts describe generated PCM, not device latency. */
+typedef enum {
+    SOUND_REQUEST, SOUND_REJECT, SOUND_COMMIT, SOUND_INVALID, SOUND_CLEAR,
+    SOUND_MUSIC, SOUND_RETAIN, SOUND_STOP, SOUND_CLIP, SOUND_CONTROL
+} SoundAction;
+
+typedef struct {
+    uint64_t tick, frame;
+    SoundAction action;
+    unsigned track, sequence, lane;
+    AudioRequest request;
+} SoundEvent;
+
+typedef struct {
+    SoundEvent *events;
+    size_t count, capacity, dropped;
+    const uint64_t *tick;
+    uint64_t frame;
+} AudioTrace;
 
 typedef struct {
     struct SDL_AudioStream *stream;
-    struct FmMusic *music;
+    struct FmMusic *music, *reserve; /* One paused exploration synth while fighting. */
+    bool suspended;
+    unsigned gain, tempo;
     struct RolandMusic *roland;
     bool device_initialized, enabled, effects_muted, music_muted, music_unavailable, needs_flush;
     unsigned effects_volume, music_volume, music_track, music_sequence, music_fade;
+    AudioTrace *trace;
     AudioRequest requests[2];
     AudioSample voice;
+    uint8_t *speech; /* The compressed media entry backing the current speech spans. */
     uint64_t position; /* Source position in units of 1/AUDIO_RATE of a source frame. */
-    unsigned span, voice_volume;
+    unsigned span, voice_volume, follow;
+    unsigned stereo_width; /* Configure 0..100 before opening the device. */
+    bool enhanced;
+    int voice_pan;
 } Audio;
 
 bool audio_decode(const uint8_t *entry, size_t size, AudioSample *sample);
@@ -52,9 +83,17 @@ void audio_close(Audio *audio);
 void audio_clear(Audio *audio);
 void audio_stop(Audio *audio);
 void audio_mute_effects(Audio *audio, bool mute);
+void audio_controls(Audio *audio, unsigned gain, unsigned tempo);
+void audio_proximity(Audio *audio, const GameData *game, unsigned distance);
 bool audio_select_music(Audio *audio, const GameData *game, unsigned track);
 bool audio_select_sequence(Audio *audio, const GameData *game, unsigned track, unsigned sequence);
+void audio_cancel_speech(Audio *audio);
+bool audio_speech(Audio *audio, const GameData *game, unsigned id);
 bool audio_play_clip(Audio *audio, const uint8_t *entry, size_t size);
+void audio_profile(Audio *audio, bool enhanced);
+void audio_direction(Audio *audio, const char *source, unsigned id, unsigned volume, unsigned priority, int pan);
+size_t audio_stereo(Audio *audio, int16_t *pcm, size_t frames);
+void audio_event(Audio *audio, const char *source, unsigned id, unsigned volume, unsigned lane, unsigned priority);
 void audio_request(Audio *audio, unsigned id, unsigned volume, unsigned lane, unsigned priority);
 bool audio_door_request(unsigned texture, unsigned distance, unsigned *offset, unsigned *volume);
 unsigned audio_switch_offset(unsigned texture);

@@ -79,7 +79,7 @@ typedef struct {
     GdSprite *sprites;
     unsigned npc_sprite_base, scenery_sprite_base, object_sprite_base;
     unsigned npc_sound_base, world_sound_base, spell_sound_base;
-    unsigned cinematic_sound_base;
+    unsigned cinematic_sound_base, speech_base;
     unsigned roland_music_offset;
     bool sound_bases_available;
     unsigned plane_base, sky_count, scenery_count;

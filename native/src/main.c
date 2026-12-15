@@ -89,16 +89,24 @@ typedef struct {
     bool active, identified;
 } ClassicItems;
 
+#include "opening_scene.h"
+
 typedef enum { PAUSE_CLOSED, PAUSE_KEY, PAUSE_BAR } PauseMode;
 typedef enum { RESUME_GAME, SAVE_GAME, LOAD_GAME, OPTIONS, RETURN_TITLE, QUIT_GAME, ACTIONS } PauseAction;
 typedef struct {
     PauseMode mode;
     PauseAction selected;
+    unsigned graphics_row;
+    bool graphics_open;
     bool options, has_title, saved, loaded, resumed_by_click;
     bool transition, restore_capture, restore_relative, bar_needs_exit;
     bool held_keys[SDL_SCANCODE_COUNT];
     SDL_MouseButtonFlags held_buttons;
 } AdventurePause;
+
+typedef struct OutdoorSky OutdoorSky;
+typedef struct AssassinModel AssassinModel;
+typedef enum { TALK_ORIGINAL, TALK_SPACED, TALK_CLEAR } DialogueStyle;
 
 typedef struct {
     GameData game;
@@ -107,6 +115,7 @@ typedef struct {
     double *door_open;
     Wall *walls;
     uint8_t *sky;
+    OutdoorSky *outdoor;
     unsigned sky_type, sky_daylight, sky_hour;
     unsigned level, palette, image;
     uint8_t *art;
@@ -118,6 +127,7 @@ typedef struct {
     unsigned inspect;
     uint32_t *frame;
     ExperienceProfile profile;
+    DialogueStyle dialogue_style;
     uint32_t *classic_frame;
     Wall classic_font;
     uint8_t classic_widths[128], classic_transparent;
@@ -127,7 +137,11 @@ typedef struct {
     ClassicItems classic_items;
     float classic_mouse_x, classic_mouse_y;
     bool enhanced_capture;
-    float *wall_depth;
+    SceneWorkspace scene_workspace;
+    AssassinModel *model;
+    bool crt_fractional, crt_reduced;
+    float *wall_depth, *surface_depth;
+    bool depth_unavailable;
     char message[96];
     double message_time;
     Scene scene;
@@ -143,6 +157,14 @@ typedef struct {
     NpcActor opening_pose;
     AnimationClock opening_clock;
     AnimationClock *animation;
+    Mist mist;
+    bool mist_resume_capture;
+    unsigned voice;
+    uint32_t voice_random;
+    uint8_t *mist_image;
+    unsigned mist_cached;
+    uint8_t *notice_art[3];
+    bool tried_notice_art;
     Dialogue dialogue;
     struct {
         uint8_t *panel[4], *portrait, *glyphs;
@@ -170,7 +192,15 @@ typedef struct {
     char settings_path[SAVE_PATH_SIZE];
     SlotMenu slots;
     AdventurePause pause;
+    GraphicsSettings graphics;
     Audio audio;
+    struct {
+        unsigned conversation, line, score, next, area;
+        unsigned track, sequence, gain, tempo;
+        bool active;
+    } talk_sound;
+    uint32_t sound_random;
+    double sound_elapsed;
 } App;
 
 static void capture(App *a, SDL_Window *window, bool enabled);
@@ -229,6 +259,7 @@ static bool classic_display(const App *a) {
 
 static bool select_profile(App *a, ExperienceProfile profile) {
     if (profile != a->profile) {
+        a->mist_resume_capture = false;
         a->dialogue.page = 0;
         a->talk.pointer_x = a->talk.pointer_y = -1;
     }
@@ -237,6 +268,7 @@ static bool select_profile(App *a, ExperienceProfile profile) {
         if (!a->classic_frame) return false;
     }
     a->profile = profile;
+    audio_profile(&a->audio,profile == PROFILE_ENHANCED);
     return true;
 }
 
@@ -897,7 +929,10 @@ static bool switch_hit(App *a, const GdCellEvent *event, unsigned texture, unsig
             return u >= 29 && u <= 40 && v >= 29 && v <= 53;
         if (a->level == 1 && texture == 395) return u >= 25 && u <= 41 && v >= 28 && v <= 53;
         if (a->level == 18 && texture == 386) return u >= 23 && u <= 41 && v >= 38 && v <= 66;
-        if ((a->level == 0 && (texture == 396 || texture == 472)) || (a->level == 8 && texture == 473) || (a->level == 10 && texture == 374))
+        /* C+20ec7 scans the standard lock list at D+d828. */
+        if ((a->level == 2 && texture == 472)
+            || (a->level == 7 && (texture == 375 || texture == 476 || texture == 477))
+            || (a->level == 0 && (texture == 396 || texture == 472)) || (a->level == 8 && texture == 473) || (a->level == 10 && texture == 374))
             return u >= 29 && u <= 40 && v >= 29 && v <= 53;
     }
     if (event->raw[0] == 4 && a->level == 5) {
@@ -981,16 +1016,46 @@ static void say(App *a, const char *message) {
 
 static void world_sound(App *a, unsigned offset, unsigned lane, unsigned priority) {
     if (a->game.sound_bases_available)
-        audio_request(&a->audio, a->game.world_sound_base+offset, 255, lane, priority);
+        audio_event(&a->audio, "world", a->game.world_sound_base+offset, 255, lane, priority);
 }
 
-static void npc_sound(App *a, unsigned type, unsigned field) {
+/* Right vector in map coordinates. Attenuate only the far ear. */
+static int lateral(const App *a, double x, double y) {
+    if (!a->audio.enhanced || !a->audio.stereo_width) return 0;
+    double dx = x-a->x, dy = y-a->y;
+    double side = dy*cos(a->yaw)-dx*sin(a->yaw);
+    return (int)round(100*side/fmax(1,hypot(dx,dy)));
+}
+
+static unsigned sound_draw(App *a, unsigned range) {
+    a->sound_random = a->sound_random*UINT32_C(0x41c64e6d)+12345;
+    return (((a->sound_random >> 16)&32767)*range) >> 15;
+}
+
+static void creature_sound(App *a, unsigned type, unsigned field, const GdPlacement *p) {
     if (!a->audio.enabled || !a->game.sound_bases_available) return;
     const uint8_t *npc = campaign_npc(&a->game, type);
     if (!npc) return;
     unsigned offset = npc[field] | (unsigned)npc[field+1] << 8;
     unsigned base = field == 0x43 ? a->game.world_sound_base : a->game.npc_sound_base;
-    audio_request(&a->audio, base+offset, 255, 0, 1);
+    int pan = p ? lateral(a,p->x_fixed/65536.0,p->y_fixed/65536.0) : 0;
+    const char *source = field == 0x43 ? "death" : field == 0x41 ? "hurt" :
+                         field == 0x3d ? "pursuit" : "strike";
+    audio_direction(&a->audio,source,
+                    base+offset,255,1,pan);
+}
+
+/* C+186c3 copies definition +35h to actor +8. C+1b93d uses
+   integer tile deltas before the ordinary awareness sound draw. */
+static void pursuit_sound(App *a, const GdPlacement *p, int dx, int dy) {
+    if (!a->audio.enabled || abs(dx) > 10 || abs(dy) > 10) return;
+    const uint8_t *def = campaign_npc(&a->game,p->type_id);
+    if (def && !(def[0x35]&0x10) && sound_draw(a,1000) > 990)
+        creature_sound(a,p->type_id,0x3d,p);
+}
+
+static void npc_sound(App *a, unsigned type, unsigned field) {
+    creature_sound(a,type,field,NULL);
 }
 
 static int enemy_strike_from(App *a, unsigned type, unsigned heading) {
@@ -1069,17 +1134,79 @@ static void report_attack(App *a, CampaignAttack attack) {
     say(a, message);
 }
 
+/* CODE.2 1d2e8 / 1d2ff. The speakers are party members, not the Assassin.
+   These events have irreversible native triggers. Do not spend combat RNG
+   or add redundant seen bits to the campaign save. */
+static bool opening_class(const CampaignMember *m, unsigned id) {
+    for (unsigned j = 0; j < PARTY_CLASSES; ++j)
+        if (m->classes[j] == id) return true;
+    return false;
+}
+
+static unsigned opening_line(const Campaign *c, bool defeat) {
+    unsigned line = defeat ? 664 : 660;
+    for (unsigned i = 0; i < campaign_size(c); ++i) {
+        const CampaignMember *m = &c->party[i];
+        if (m->hp <= 0) continue;
+        if (defeat) {
+            if (opening_class(m,3)) return 661;
+            if (!m->alignment) line = 662;
+            else if (line == 664 && opening_class(m,4)) line = 663;
+        } else {
+            if (opening_class(m,2)) return 658;
+            if (m->race == 5) line = 659;
+        }
+    }
+    return line;
+}
+
+/* CODE.2 +1ca2c takes the first matching seat. +1c924 begins at
+   a random seat and scans cyclically. Mirror the DOS generator separately
+   so presenting a remark never advances the campaign's combat sequence. */
+static unsigned opening_voice(App *a, unsigned id) {
+    const Campaign *c = &a->campaign;
+    bool random = id == 660 || id >= 664;
+    unsigned first = 0;
+    if (random) {
+        if (id != 667) a->voice_random = c->random;
+        a->voice_random = a->voice_random*UINT32_C(0x41c64e6d)+12345;
+        first = (a->voice_random >> 29)&3;
+    }
+    for (unsigned pass = 0; pass <= (unsigned)random; ++pass)
+        for (unsigned j = 0; j < PARTY_CAPACITY; ++j) {
+            unsigned i = (first+j)%PARTY_CAPACITY;
+            if (i >= campaign_size(c) || c->party[i].hp <= 0) continue;
+            const CampaignMember *m = &c->party[i];
+            if (random && !pass && c->companion[i]) continue;
+            if (random || (id == 658 && opening_class(m,2)) || (id == 659 && m->race == 5)
+                || (id == 661 && opening_class(m,3)) || (id == 662 && !m->alignment)
+                || (id == 663 && opening_class(m,4))) return i;
+        }
+    return PARTY_CAPACITY;
+}
+
+static bool opening_reply(App *a, unsigned id) {
+    if (a->dialogue.stage != DIALOGUE_CLOSED || !offer_party_notice(a,id,0)) return false;
+    a->voice = opening_voice(a,id);
+    if (id == 665) {
+        int h = (int)lround(remainder(a->yaw,2*PI)*180/PI);
+        a->mist = (Mist){.stage=MIST_WALK,.x=a->x,.y=a->y,.hour=a->campaign.hour,.heading=(h+270)%360};
+    }
+    a->message_time = 0;
+    return true;
+}
+
 static void damage_opening(App *a, int damage) {
     GdPlacement *actor = &a->map.placements[a->campaign.assassin];
     a->campaign.assassin_hp -= damage;
     if (a->campaign.assassin_hp <= 0) {
-        npc_sound(a, actor->type_id, 0x43);
+        creature_sound(a,actor->type_id,0x43,actor);
         unsigned levels = campaign_award_experience(&a->campaign, &a->game, actor->type_id);
         opening_drop_loot(a, actor);
-        say(a, levels ? "ASSASSIN DEFEATED. PARTY ADVANCED. RECOVER THE FOUR ITEMS"
-                      : "ASSASSIN DEFEATED. RECOVER THE FOUR ITEMS");
+        if (!opening_reply(a,opening_line(&a->campaign,true)))
+            say(a, levels ? "PARTY ADVANCED" : "ASSASSIN DEFEATED");
     } else if (damage) {
-        npc_sound(a, actor->type_id, 0x41);
+        creature_sound(a,actor->type_id,0x41,actor);
         a->opening_pose.phase = NPC_HIT;
         a->opening_pose.wait = 2; /* Weapon and projectile paths pass mode 0 to C+0xe284. */
         npc_project_pose(&a->opening_pose, actor, a->x, a->y);
@@ -1107,6 +1234,9 @@ static void step_opening(App *a, double dt) {
     GdPlacement *actor = &a->map.placements[a->campaign.assassin];
     uint64_t previous_tick = a->opening_clock.ticks;
     animation_advance(&a->opening_clock, dt);
+    if (a->opening_clock.ticks != previous_tick && !a->opening_pose.wait
+        && a->opening_pose.phase != NPC_WINDUP && a->opening_pose.phase != NPC_COMMITTED)
+        pursuit_sound(a,actor,(int)a->x-(int)(actor->x_fixed>>16),(int)a->y-(int)(actor->y_fixed>>16));
     if (a->opening_clock.ticks != previous_tick
         && npc_step_assassin(&a->opening_pose, (uint32_t)llround(a->x*65536), (uint32_t)llround(a->y*65536))) {
         int damage = enemy_strike(a, actor->type_id);
@@ -1118,7 +1248,7 @@ static void step_opening(App *a, double dt) {
     npc_project_pose(&a->opening_pose, actor, a->x, a->y);
 }
 
-static bool transfer_opening(App *a) {
+static bool enter_woods(App *a) {
     if (!opening_encounter(a) || !campaign_ready(&a->campaign)) return false;
     unsigned previous_hour = a->campaign.hour;
     a->campaign.hour = 2; /* Original fog sequence at CODE.2+0x222c0. */
@@ -1129,8 +1259,51 @@ static bool transfer_opening(App *a) {
     }
     campaign_finish(&a->campaign);
     a->campaign.hour_elapsed = 0;
-    say(a, "SVALICH WOODS");
+    if (!opening_reply(a,666)) say(a, "SVALICH WOODS");
     return true;
+}
+
+static bool mist_playing(const App *a) {
+    return a->mist.stage != MIST_IDLE && a->mist.stage != MIST_WAIT;
+}
+
+/* The BIOS/display waits have no portable wall-time equivalent. Advance
+   one original display step per update at most, including on slow hosts. */
+static void step_mist(App *a, double dt) {
+    Mist *m = &a->mist;
+    if (!mist_playing(a)) return;
+    m->elapsed += fmin(dt,0.12);
+    double hold = m->stage == MIST_FILM ? 0.09 : 0.06;
+    if (m->elapsed < hold) return;
+    m->elapsed = 0;
+    if (m->stage == MIST_WALK) mist_walk(m);
+    else if (m->stage == MIST_NIGHT) {
+        if (m->hour == 2) m->stage = MIST_FILM;
+        else m->hour = (m->hour+1)%24;
+    } else {
+        if (m->frame == MIST_LOAD) {
+            a->dialogue = (Dialogue){0};
+            if (!enter_woods(a)) { m->stage = MIST_IDLE; return; }
+        }
+        if (++m->frame == MIST_STILLS) {
+            m->stage = MIST_IDLE;
+            free(a->mist_image);
+            a->mist_image = NULL;
+            a->mist_cached = 0;
+        }
+    }
+}
+
+static void skip_mist(App *a) {
+    /* Never skip an inventory transaction or cross the next reply. */
+    while (mist_playing(a)) step_mist(a,0.12);
+}
+
+static bool transfer_opening(App *a) {
+    if (!opening_encounter(a) || !campaign_ready(&a->campaign)
+        || a->dialogue.stage != DIALOGUE_CLOSED) return false;
+    /* 222b8 precedes both the clock change and level load. */
+    return opening_reply(a,665) || enter_woods(a);
 }
 
 static int target_opening_loot(const App *a) {
@@ -1443,6 +1616,32 @@ static void drop_campaign_item(App *a) {
     report_campaign_drop(a, (unsigned)item);
 }
 
+/* C+20a24. Scripted and manual commands share one endpoint trigger.
+   A repeated command or a reversal in the middle of travel is silent. */
+static void command_door(App *a, WorldDoor *state, bool open) {
+    if (!state) return;
+    bool started = !state->moving && state->fraction == (open ? 0 : 1);
+    world_door_set_open(state,open);
+    if (!started || !a->audio.enabled || !a->game.sound_bases_available || state->area_id != a->level) return;
+    for (unsigned i = 0; i < a->map.door_count; ++i) {
+        const GdDoor *original = &a->map.doors[i];
+        if (state->original_record_id != original->record_offset) continue;
+        unsigned dx = (unsigned)abs((int)a->x-(int)original->x);
+        unsigned dy = (unsigned)abs((int)a->y-(int)original->y);
+        unsigned distance = dx > dy ? dx : dy;
+        unsigned cell = original->y*a->map.width+original->x;
+        unsigned texture = a->map.materials[0][a->map.cells[cell] & 63], offset, volume;
+        if (audio_door_request(texture, distance, &offset, &volume))
+            audio_direction(&a->audio,"door",a->game.world_sound_base+offset,volume,distance,
+                            lateral(a,original->x+.5,original->y+.5));
+        break;
+    }
+}
+
+static void toggle_door(App *a, WorldDoor *state) {
+    if (state) command_door(a,state,!state->target_open);
+}
+
 static bool interact_door_at(App *a, int index) {
     if (a->view != EXPLORE || a->help || a->inventory_open) return false;
     if (index < 0) { say(a, "NOTHING WITHIN REACH"); return false; }
@@ -1462,17 +1661,8 @@ static bool interact_door_at(App *a, int index) {
         return false;
     }
     if (open) state->fraction = 0;
-    world_door_set_open(state, open);
+    command_door(a,state, open);
     a->door_open[index] = state->fraction;
-    if (a->audio.enabled && a->game.sound_bases_available) {
-        unsigned dx = (unsigned)abs((int)a->x-(int)original->x);
-        unsigned dy = (unsigned)abs((int)a->y-(int)original->y);
-        unsigned distance = dx > dy ? dx : dy;
-        unsigned cell = original->y*a->map.width+original->x;
-        unsigned texture = a->map.materials[0][a->map.cells[cell] & 63], offset, volume;
-        if (audio_door_request(texture, distance, &offset, &volume))
-            audio_request(&a->audio, a->game.world_sound_base+offset, volume, 0, distance);
-    }
     say(a, open ? "OPENING DOOR" : "CLOSING DOOR");
     return true;
 }
@@ -1696,6 +1886,17 @@ static bool try_npc_move(App *a, NpcActor *actor, unsigned index, unsigned direc
 
 static void finish_dialogue(App *a) {
     if (a->dialogue.stage != DIALOGUE_REPLY || a->dialogue_level != a->level) return;
+    unsigned id = a->dialogue.text_id;
+    if (!a->dialogue.words && id >= 658 && id <= 667) {
+        if (id == 665) {
+            a->mist.stage = MIST_NIGHT;
+            a->mist.elapsed = 0;
+            return;
+        }
+        a->dialogue = (Dialogue){0};
+        if (id == 666) opening_reply(a,667);
+        return;
+    }
     if (a->joining_reply.stage == DIALOGUE_REPLY) {
         a->dialogue = a->joining_reply;
         a->joining_reply = (Dialogue){0};
@@ -1803,8 +2004,19 @@ static void replace_companion(App *a, unsigned slot) {
     }
 }
 
+static void dialogue_sound(App *a);
+
 static void leave_conversation(App *a) {
-    if (dialogue_leave(&a->dialogue, &a->game)) finish_dialogue(a);
+    if (dialogue_leave(&a->dialogue, &a->game)) {
+        /* Script 17 commits its last spoken line and closes in the same
+           input event. Preserve that cue across the score restoration. */
+        unsigned voice = a->dialogue.voice_count ? a->dialogue.voices[0]+1 : 0;
+        finish_dialogue(a);
+        if (voice && a->dialogue.stage == DIALOGUE_CLOSED) {
+            dialogue_sound(a);
+            audio_speech(&a->audio,&a->game,voice-1);
+        }
+    }
     else say(a, "Cannot leave. Check dialogue data.");
 }
 
@@ -1827,7 +2039,7 @@ static bool damage_npc(App *a, SDL_Window *window, unsigned index, int damage) {
         return false;
     }
     actor->hp = damage >= actor->hp ? 0 : actor->hp - damage;
-    npc_sound(a, type, actor->hp ? 0x41 : 0x43);
+    creature_sound(a,type,actor->hp ? 0x41 : 0x43,&a->map.placements[index]);
     if (!actor->hp) {
         a->map.placements[index].hidden = true;
         /* C+0xe3b5. Only the Ghoul Lord's death arms the later exchange. */
@@ -1881,7 +2093,7 @@ static bool try_npc_move(App *a, NpcActor *actor, unsigned index, unsigned direc
             if (door < 0 || !door_record_manual(a->map.doors[door].raw)
                 || scene_missing_key(&a->scene, a->level, (unsigned)tx, (unsigned)ty)) continue;
             WorldDoor *state = door_state(a, (unsigned)door);
-            if (state) world_door_set_open(state, true);
+            if (state) command_door(a,state, true);
         }
         return false;
     }
@@ -1901,6 +2113,7 @@ static void step_npc(App *a, NpcActor *actor, unsigned index) {
         relic_step(a,actor,index,dx,dy);
         return;
     }
+    if (actor->phase != NPC_WINDUP) pursuit_sound(a,&a->map.placements[index],dx,dy);
     npc_update_awareness(actor, dx, dy);
     if (!actor->awake) { actor->phase = NPC_IDLE; return; }
     unsigned heading = npc_heading(dx, dy, actor->heading);
@@ -1975,6 +2188,9 @@ typedef struct {
     uint16_t light[SCENE_LIGHT_MAX+1];
     unsigned sky_color;
     bool panorama;
+    const OutdoorSky *outdoor;
+    unsigned night;
+    float *surface_depth;
 } Environment;
 
 static unsigned daylight_at(const GameData *game, unsigned hour) {
@@ -2024,12 +2240,9 @@ static void sky_blit(uint8_t *sky, const Wall *image, int left, int top, int tra
     }
 }
 
-static bool prepare_sky(App *a, unsigned hour, unsigned daylight) {
-    if (a->map.sky_type >= a->game.sky_count || a->map.sky_color == 44) return false;
-    if (a->sky && a->sky_type == a->map.sky_type && a->sky_hour == hour && a->sky_daylight == daylight) return true;
-    if (!a->sky && !(a->sky = malloc(SKY_WIDTH*SKY_HEIGHT))) return false;
+static void compose_sky(App *a, uint8_t *dest, unsigned hour, unsigned daylight, bool enhanced) {
     const GdSky *sky = &a->game.skies[a->map.sky_type];
-    memset(a->sky, a->map.sky_color, SKY_WIDTH*SKY_HEIGHT);
+    memset(dest, a->map.sky_color, SKY_WIDTH*SKY_HEIGHT);
     Wall images[256] = {{0}};
     unsigned strip_base = sky->strip_base + (daylight == 10 ? 16 : daylight == 9 ? 8 : 0);
     unsigned strip_shade = daylight > 8 ? 8 : daylight;
@@ -2037,10 +2250,27 @@ static bool prepare_sky(App *a, unsigned hour, unsigned daylight) {
     for (int x = 0; x < SKY_WIDTH; x += 8) {
         seed = seed*UINT32_C(0x41c64e6d) + 12345;
         unsigned resource = strip_base + (((seed >> 16) & 0x7fff)*7 >> 15);
-        sky_blit(a->sky, sky_image(a, images, resource), x, 0, -1, strip_shade);
+        sky_blit(dest, sky_image(a, images, resource), x, 0, -1, strip_shade);
+    }
+    if (enhanced) {
+        /* Use the original moon and sun behind the distant scenery. The
+           enhanced elevation mapping uses ~1.5 rows per angular column. */
+        const Wall *orb=sky_image(a,images,daylight==10 ? 2 : sky->strip_base+24);
+        if (orb && orb->width && orb->height) {
+            unsigned bearing=daylight==10 ? 0 : 11;
+            int center=-(a->game.original.celestial_heading[bearing]*SKY_WIDTH+180)/360;
+            int top=a->game.original.celestial_top[bearing]-4;
+            int w=daylight==10 ? 24 : 20, h=w*3/2;
+            for (int j=0;j<h;++j) for (int i=0;i<w;++i) {
+                unsigned k=orb->pixels[(j*orb->height/h)*orb->width+i*orb->width/w];
+                int x=(center-w/2+i+SKY_WIDTH)%SKY_WIDTH;
+                if (k!=254 && (unsigned)(top+j)<SKY_HEIGHT)
+                    dest[(top+j)*SKY_WIDTH+x]=(uint8_t)k;
+            }
+        }
     }
     /* The first element is the sun or moon. A later zero entry terminates the list. */
-    for (unsigned i = 0; i < sky->count; ++i) {
+    for (unsigned i = enhanced ? 1u : 0u; i < sky->count; ++i) {
         GdSkyElement element = sky->elements[i];
         unsigned shade = strip_shade;
         if (!i) {
@@ -2054,9 +2284,19 @@ static bool prepare_sky(App *a, unsigned hour, unsigned daylight) {
         x = (x % SKY_WIDTH + SKY_WIDTH) % SKY_WIDTH;
         /* Moon phases 0–7 are shared. Sun and scenery are relative to the sky's RES8 bank. */
         unsigned resource = element.resource < 8 ? element.resource : sky->strip_base + element.resource;
-        sky_blit(a->sky, sky_image(a, images, resource), x, element.top-4, 0xfe, shade);
+        sky_blit(dest, sky_image(a, images, resource), x, element.top-4, 0xfe, shade);
     }
     for (unsigned i = 0; i < 256; ++i) free(images[i].pixels);
+}
+
+static unsigned effect(const App *a, unsigned id);
+#include "outdoor_sky.h"
+
+static bool prepare_sky(App *a, unsigned hour, unsigned daylight) {
+    if (a->map.sky_type >= a->game.sky_count || a->map.sky_color == 44) return false;
+    if (a->sky && a->sky_type == a->map.sky_type && a->sky_hour == hour && a->sky_daylight == daylight) return true;
+    if (!a->sky && !(a->sky = malloc(SKY_WIDTH*SKY_HEIGHT))) return false;
+    compose_sky(a,a->sky,hour,daylight,false);
     a->sky_type = a->map.sky_type;
     a->sky_daylight = daylight;
     a->sky_hour = hour;
@@ -2074,7 +2314,15 @@ static void prepare_environment(App *a, Environment *env) {
     unsigned daylight = a->map.sky_type == 255 ? 10 : daylight_at(&a->game, hour);
     light_table(env->light, daylight, a->map.sky_type == 255 ? 3 : 0);
     env->sky_color = a->map.sky_type != 255 && a->map.sky_color == 44 ? a->game.original.solid_sky[daylight] : a->map.sky_color;
-    env->panorama = prepare_sky(a, hour, daylight);
+    env->outdoor = NULL;
+    if (effect(a,FX_SKY) && a->map.sky_type != 255 && a->map.sky_type < a->game.sky_count)
+        env->outdoor = outdoor_sky(a);
+    if (env->outdoor) {
+        double f = a->campaign.hour_elapsed / CAMPAIGN_SECONDS_PER_HOUR;
+        if (a->mist.stage != MIST_IDLE) f = 0;
+        double dark = (1-f)*daylight + f*daylight_at(&a->game,(hour+1)%24);
+        env->night = (unsigned)lround(256*fmax(0,fmin(1,(dark-2)/8.)));
+    } else env->panorama = prepare_sky(a, hour, daylight);
     env->floor = plane_for(a, a->map.floor_slot);
     env->ceiling = a->map.sky_type == 255 ? plane_for(a, a->map.ceiling_slot) : NULL;
     bool used[64] = {false};
@@ -2117,6 +2365,7 @@ static double dos_view_rows(double slope) {
 
 static uint32_t sky_pixel(const Environment *env, const SceneCamera *camera,
                           SceneSlope slope, double offset) {
+    if (env->outdoor) return outdoor_pixel(env,camera,slope,offset);
     if (!env->panorama) return env->palette[env->sky_color];
     double yaw = (camera->yaw/PI-0.5)*(SKY_WIDTH/2.0);
     double angle = atan2(offset, slope.forward)*(SKY_WIDTH/(2*PI));
@@ -2170,7 +2419,8 @@ static unsigned wall_light(const Environment *env, const RayHit *hit, bool upper
 }
 
 static uint32_t wall_pixel(const Environment *env, const RayHit *hit, int tx, double z,
-                           double extension, unsigned shade) {
+                           double extension, unsigned shade, const SceneCamera *camera,
+                           SceneSlope slope, double offset) {
     bool upper = z >= WALL_HEIGHT && extension > 0;
     unsigned axis = hit->door < 0 ? hit->side*2u : 0;
     const Wall *wall = env->textures[axis+upper][hit->material];
@@ -2184,7 +2434,17 @@ static uint32_t wall_pixel(const Environment *env, const RayHit *hit, int tx, do
     unsigned last = upper ? env->app->map.upper_height-1 : wall->height-1;
     unsigned ty = (unsigned)fmax(0, fmin(fmin(last, wall->height-1), (top-z)*wall->height/WALL_HEIGHT));
     unsigned texel = wall->pixels[tx*wall->height+ty];
-    return env->palette[(uint8_t)(texel-shade)];
+    uint32_t color = env->palette[(uint8_t)(texel-shade)];
+    if (env->outdoor && slope.rise>0 && texel>=40 && texel<=44) {
+        /* Only the shaded sky ramp in the DOS perimeter textures. Retain
+           the stippled fade at the horizon, terrain and all depth tests. */
+        unsigned resource = wall_resource(env->app,hit,upper);
+        if (resource>=578 && resource<=589) {
+            unsigned coverage = (unsigned)fmin(256,slope.rise*3400)*(texel-39)/5;
+            return sky_mix(color,outdoor_pixel(env,camera,slope,offset),coverage);
+        }
+    }
+    return color;
 }
 
 typedef struct {
@@ -2239,13 +2499,16 @@ static int render_pitched_rows(void *input) {
                 double z = camera->eye_height + slope.rise*hit.distance;
                 bool upper = z >= WALL_HEIGHT && extension > 0;
                 if (wall_resource(a, &hit, upper) != 147) {
+                    if (env->surface_depth) env->surface_depth[y*camera->width+x] = depth[x];
                     pixels[x] = wall_pixel(env, &hit, wall_column(&hit,rx,ry), z, extension,
-                                           wall_light(env, &hit, upper, light_parity(camera,x,y)));
+                                           wall_light(env, &hit, upper, light_parity(camera,x,y)),camera,slope,offset);
                     continue;
                 }
             } else {
                 depth[x] = up && solid_roof(env, plane) ? (float)(surface*slope.forward) : INFINITY;
             }
+            if (env->surface_depth) env->surface_depth[y*camera->width+x] =
+                up && !solid_roof(env,plane) ? INFINITY : (float)(surface*slope.forward);
             pixels[x] = up && !solid_roof(env, plane) ? sky_pixel(env, camera, slope, offset)
                 : plane_pixel(env, plane, up, wx, wy, shade);
         }
@@ -2298,7 +2561,8 @@ static void render_level_walls(const Environment *env, const SceneCamera *camera
         for (int y = y0; y < y1; ++y) {
             double z = camera->eye_height + (camera->height*0.5-y-0.5)*distance/focal_y;
             frame[y*stride+x] = wall_pixel(env, &hit, tx, z, extension,
-                light[z >= WALL_HEIGHT && extension > 0][light_parity(camera,x,y)]);
+                light[z >= WALL_HEIGHT && extension > 0][light_parity(camera,x,y)],
+                camera,(SceneSlope){1,(camera->height*.5-y-.5)/focal_y},offsets[x]);
         }
     }
     for (int y = 0; y < (int)camera->height; ++y) {
@@ -2312,13 +2576,98 @@ static void render_level_walls(const Environment *env, const SceneCamera *camera
         unsigned shade = plane_light(env, slope, up);
         uint32_t *pixels = frame + y*stride;
         for (int x = 0; x < (int)camera->width; ++x, wx += step_x, wy += step_y) {
-            if (!opening[x] && y >= occluders[x].top && y < occluders[x].bottom) continue;
+            if (!opening[x] && y >= occluders[x].top && y < occluders[x].bottom) {
+                if (env->surface_depth) env->surface_depth[y*camera->width+x] = (float)occluders[x].depth;
+                continue;
+            }
             const Wall *plane = plane_at(env, up, wx, wy);
+            if (env->surface_depth) env->surface_depth[y*camera->width+x] =
+                up && !solid_roof(env,plane) ? INFINITY : (float)surface;
             pixels[x] = up && !solid_roof(env, plane) ? sky_pixel(env, camera, slope, offsets[x])
                 : plane_pixel(env, plane, up, wx, wy, shade);
         }
     }
 }
+
+#include "crt.h"
+#include "atmosphere.h"
+
+static unsigned effect(const App *a, unsigned id) {
+    return a->profile == PROFILE_ENHANCED && a->graphics.value[FX_MASTER] ? a->graphics.value[id] : 0;
+}
+
+/* A small cell visibility mask for each selected emitter. Conservative at
+   corners and partly open doors. Camera visibility still uses the real panels. */
+static bool light_cell(const App *a, float x, float y, int tx, int ty) {
+    int u = (int)x, v = (int)y;
+    int sx = tx < u ? -1 : 1, sy = ty < v ? -1 : 1;
+    float dx = fabsf(tx+0.5f-x), dy = fabsf(ty+0.5f-y);
+    while (u != tx || v != ty) {
+        float next_x = fabsf(u+(sx>0)-x)*dy, next_y = fabsf(v+(sy>0)-y)*dx;
+        if (v == ty || (u != tx && next_x < next_y)) u += sx;
+        else v += sy;
+        if (blocked(a,u,v)) return false;
+    }
+    return true;
+}
+
+static bool prepare_atmosphere(App *a, const SceneCamera *camera, Atmosphere *field) {
+    bool outside = a->map.sky_type != 255;
+    field->lighting = effect(a,FX_LIGHT);
+    field->fog = outside ? effect(a,FX_FOG) : 0;
+    field->volume = effect(a,FX_VOLUME);
+    if (!(field->lighting || field->fog || field->volume)) return false;
+    double seconds = 0;
+    if (a->animation) {
+        AnimationClock clock = a->animation[a->level];
+        seconds = clock.ticks*NPC_TICK_SECONDS+clock.remainder;
+    }
+    field->outside = outside;
+    field->phase = (float)fmod(seconds*0.037,2);
+    if (!a->hide_original_entities && (field->lighting || field->volume)) {
+        double nearest[ATM_LIGHTS], dx = cos(camera->yaw), dy = sin(camera->yaw);
+        for (unsigned i = 0; i < a->map.placement_count; ++i) {
+            const GdPlacement *p = &a->map.placements[i];
+            if (p->kind != GD_PLACEMENT_AUXILIARY || p->hidden || !p->in_bounds) continue;
+            if (p->type_id != 39 && p->type_id != 41 && p->type_id != 144) continue;
+            float x = p->x_fixed/65536.0f, y = p->y_fixed/65536.0f;
+            double u = x-camera->x, v = y-camera->y, d = sqrt(u*u+v*v);
+            if (d >= 10 || d <= 0.01 || u*dx+v*dy < -ATM_RADIUS) continue;
+            unsigned slot = 0;
+            while (slot < field->count && nearest[slot] <= d) ++slot;
+            RayHit hit;
+            if (slot == ATM_LIGHTS || (cast_ray(a,u/d,v/d,d,false,&hit) && hit.distance < d-0.001)) continue;
+            if (field->count < ATM_LIGHTS) ++field->count;
+            for (unsigned j = field->count-1; j > slot; --j) {
+                field->lights[j] = field->lights[j-1];
+                nearest[j] = nearest[j-1];
+            }
+            nearest[slot] = d;
+            AtmosLight *l = &field->lights[slot];
+            l->forward = (float)(u*dx+v*dy);
+            l->right = (float)(v*dx-u*dy);
+            l->up = (p->type_id == 39 ? 1.18f : p->type_id == 41 ? 1.10f : 0.35f)-(float)camera->eye_height;
+            double phase = seconds*6+p->record_offset;
+            l->strength = (p->type_id == 41 ? 0.58f : 1.0f)*atm_unit((float)(10-d)*0.5f)
+                        * (float)(1+0.055*sin(phase)+0.029*sin(1.64*phase));
+            l->x0 = (int)x-ATM_RADIUS;
+            l->y0 = (int)y-ATM_RADIUS;
+            if (field->lighting)
+                for (int j = 0; j < ATM_CELLS; ++j)
+                    for (int k = 0; k < ATM_CELLS; ++k)
+                        l->visible[j][k] = light_cell(a,x,y,l->x0+k,l->y0+j);
+        }
+    }
+    if (!field->count && !field->fog && !(outside && field->volume)) return false;
+    if (!a->surface_depth && !a->depth_unavailable) {
+        a->surface_depth = malloc(VIEW_W*VIEW_H*sizeof(*a->surface_depth));
+        a->depth_unavailable = !a->surface_depth;
+        if (a->depth_unavailable) SDL_Log("Scene effects disabled for this session: depth allocation failed");
+    }
+    return a->surface_depth != NULL;
+}
+
+#include "assassin_model.h"
 
 static void render_world_to(App *a, uint32_t *frame, unsigned stride, Viewport view, bool double_scanlines) {
     SceneCamera camera = viewport_camera(a, view, double_scanlines);
@@ -2330,13 +2679,22 @@ static void render_world_to(App *a, uint32_t *frame, unsigned stride, Viewport v
     SceneOccluder occluders[VIEW_W];
     Environment environment = {0};
     prepare_environment(a, &environment);
+    Atmosphere field = {0};
+    if (prepare_atmosphere(a,&camera,&field)) environment.surface_depth = a->surface_depth;
     if (camera.pitch) render_pitched_walls(&environment, &camera, pixels, stride);
     else render_level_walls(&environment, &camera, pixels, stride, occluders);
     if (a->scene.object_count || (!a->hide_original_entities && a->map.placement_count)) {
-        scene_draw(&a->scene,a->level,&camera,pixels,stride,
+        a->scene_workspace.replacement = assassin_view(a);
+        a->scene_workspace.placement = a->campaign.assassin;
+        scene_draw_frame(&a->scene,a->level,&camera,pixels,stride,
                    camera.pitch ? NULL : occluders, camera.pitch ? a->wall_depth : NULL,
-                   &a->game,a->hide_original_entities ? NULL : &a->map,a->palette,environment.light);
+                   &a->game,a->hide_original_entities ? NULL : &a->map,a->palette,environment.light,
+                   &a->scene_workspace,environment.surface_depth);
     }
+    if (environment.surface_depth) atmosphere_apply(&field,&camera,pixels,stride,environment.surface_depth);
+    unsigned preset = effect(a, FX_CRT);
+    if (preset) crt_present(pixels,stride,camera.width,camera.height,preset,effect(a,FX_VIGNETTE),
+                            a->crt_fractional,a->crt_reduced);
 }
 
 static void render_world(App *a) {
@@ -2703,7 +3061,7 @@ static void dialogue_lines(App *a, int x, int y, const char *text, unsigned widt
 /* CODE.2 C+0x1666f, 0x14736 and 0x1424d. Draw in the actual target
    raster. The same measured lines define clickable response regions. */
 typedef struct {
-    int width, height, scale, line;
+    int width, height, scale, line, reply_line, glyph_height, tracking;
     uint32_t *pixels;
     Viewport speech, replies, previous, next, exit, notice, choice[DIALOGUE_CHOICES];
     unsigned pages;
@@ -2796,22 +3154,26 @@ static void talk_background(App *a, TalkLayout *t) {
     }
 }
 
-static int talk_advance(const App *a, unsigned char c) {
-    return a->talk.glyphs && c < 128 && a->talk.widths[c] ? a->talk.widths[c] : 6;
+/* All text measures are in output pixels. Drawing, wrapping and input
+   share the same advances even with odd pixel gaps at 2x. */
+static int talk_advance(const App *a, const TalkLayout *t, unsigned char c) {
+    int width = a->talk.glyphs && c < 128 && a->talk.widths[c] ? a->talk.widths[c] : 6;
+    return width*t->scale + t->tracking*(c == ' ' ? 2 : 1);
 }
 
-static void talk_print(App *a, TalkLayout *t, int x, int y, const char *s, size_t count, uint32_t ink) {
+static void talk_print(App *a, TalkLayout *t, int x, int y, const char *s, size_t count, uint32_t ink, bool body) {
     int scale = t->scale;
+    int height = body ? t->glyph_height : 11*scale;
     for (size_t i = 0; i < count; ++i) {
         unsigned char c = (unsigned char)s[i];
         if (c >= 128) c = '?';
-        if (x+8*scale > t->width || y+11*scale > t->height) return;
+        if (x+8*scale > t->width || y+height > t->height) return;
         if (a->talk.glyphs) {
             int rows = scale == 1 ? 11 : 15;
             const uint8_t *glyph = a->talk.glyphs + c*8*rows;
-            for (int v = 0; v < 11*scale; ++v) {
+            for (int v = 0; v < height; ++v) {
                 for (int u = 0; u < 8; ++u) {
-                    unsigned k = glyph[v*rows/(11*scale)*8+u];
+                    unsigned k = glyph[v*rows/height*8+u];
                     if (k == a->talk.key) continue;
                     uint32_t color = a->game.palettes[a->palette][k];
                     if (ink && k >= 20) color = ink;
@@ -2828,29 +3190,29 @@ static void talk_print(App *a, TalkLayout *t, int x, int y, const char *s, size_
                             talk_fill(t, (Viewport){x+u*scale,y+v*scale,scale,scale}, ink ? ink : 0xfffcebc8u);
             }
         }
-        x += scale*talk_advance(a,c);
+        x += talk_advance(a,t,c);
     }
 }
 
 /* Return the number of characters on one measured line, including a
    guaranteed one-character advance for an unbroken word. */
-static size_t talk_wrap(const App *a, const char *s, int width) {
+static size_t talk_wrap(const App *a, const TalkLayout *t, const char *s, int width) {
     int x = 0;
     size_t i = 0, space = 0;
     while (s[i] && s[i] != '\n' && s[i] != '\1') {
         if (s[i] == ' ') space = i;
-        if (x+8 > width) return space ? space : (i ? i : 1);
-        x += talk_advance(a,(unsigned char)s[i++]);
+        if (x+8*t->scale > width) return space ? space : (i ? i : 1);
+        x += talk_advance(a,t,(unsigned char)s[i++]);
     }
     return i;
 }
 
-static int talk_rows(const App *a, const char *s, int width) {
+static int talk_rows(const App *a, const TalkLayout *t, const char *s, int width) {
     int lines = 0;
     while (*s) {
         while (*s == ' ' || *s == '\t') ++s;
         if (!*s) break;
-        s += talk_wrap(a,s,width);
+        s += talk_wrap(a,t,s,width);
         if (*s == '\n' || *s == '\1') ++s;
         ++lines;
     }
@@ -2863,18 +3225,18 @@ static bool talk_hit(Viewport r, float x, float y) {
 
 static void talk_lines(App *a, TalkLayout *t, Viewport pane, int *line, const char *s,
                        int choice, unsigned page, bool paint) {
-    int step = choice == -2 ? t->scale*11 : t->line;
+    int step = choice == -2 ? 11*t->scale : choice >= 0 ? t->reply_line : t->line;
     int capacity = pane.h/step;
-    int indent = choice >= 0 ? 12*t->scale : 0;
+    int indent = choice >= 0 ? 12*t->scale+4*t->tracking : 0;
     if (choice >= 0 && *line%capacity) {
-        int rows = talk_rows(a,s,(pane.w-indent)/t->scale);
+        int rows = talk_rows(a,t,s,pane.w-indent);
         int room = capacity-*line%capacity;
         if (rows > room && rows <= capacity) *line += room;
     }
     while (*s) {
         while (*s == ' ' || *s == '\t') ++s;
         if (!*s) break;
-        size_t n = talk_wrap(a, s, (pane.w-indent)/t->scale);
+        size_t n = talk_wrap(a,t,s,pane.w-indent);
         unsigned current = (unsigned)(*line/capacity);
         if (choice != -2 && t->pages <= current) t->pages = current+1;
         if (current == page) {
@@ -2884,12 +3246,12 @@ static void talk_lines(App *a, TalkLayout *t, Viewport pane, int *line, const ch
                 if (!r->h) {
                     *r = (Viewport){pane.x,y,pane.w,0};
                     char number[] = {(char)('1'+choice), ':', 0};
-                    if (paint) talk_print(a,t,pane.x,y,number,2,0xffffce69u);
+                    if (paint) talk_print(a,t,pane.x,y,number,2,0xffffce69u,false);
                 }
                 r->h += step;
             }
             if (paint) talk_print(a,t,pane.x+indent,y,s,n,choice == -2 ? 0xffffce69u :
-                                  (t->scale == 1 ? 0 : 0xfffff0ceu));
+                                  (t->scale == 1 ? 0 : 0xfffff0ceu),choice == -1);
         }
         ++*line;
         s += n;
@@ -2901,7 +3263,181 @@ static void talk_button(App *a, TalkLayout *t, Viewport rect, const char *text) 
     bool hover = talk_hit(rect,a->talk.pointer_x,a->talk.pointer_y);
     talk_fill(t,rect,hover ? 0xffffe596u : 0xffac8855u);
     talk_fill(t,(Viewport){rect.x+1,rect.y+1,rect.w-2,rect.h-2},0xff351619u);
-    talk_print(a,t,rect.x+3*t->scale,rect.y+(rect.h-11*t->scale)/2,text,strlen(text),0xffffdc8bu);
+    int pad = 3*t->scale;
+    if (t->tracking) {
+        int length = 0;
+        for (const char *p = text; *p; ++p) length += talk_advance(a,t,(unsigned char)*p);
+        if (rect.w > length+2*pad) pad = (rect.w-length)/2;
+    }
+    talk_print(a,t,rect.x+pad,rect.y+(rect.h-11*t->scale)/2,text,strlen(text),0xffffdc8bu,false);
+}
+
+/* New party notices retain the scene that prompted them. Enhanced only.
+   The same rectangles drive rendering, page counting and mouse input. */
+static void render_hud_status(App *a, const char *prompt);
+
+static void enhanced_hud(App *a, const char *prompt) {
+    hud_draw_art(&a->hud,a->frame,SCREEN_W,a->game.palettes[a->palette]);
+    render_hud_status(a,prompt);
+}
+
+static void opening_scene(App *a) {
+    double x = a->x, y = a->y, yaw = a->yaw, pitch = a->pitch;
+    unsigned hour = a->campaign.hour;
+    if (a->mist.stage != MIST_IDLE && a->level == 22) {
+        a->x = a->mist.x;
+        a->y = a->mist.y;
+        a->yaw = (a->mist.heading+90)*PI/180;
+        a->pitch = 0;
+        a->campaign.hour = a->mist.hour;
+    }
+    const uint32_t *palette = a->game.palettes[a->palette];
+    if (classic_display(a)) {
+        for (unsigned i = 0; i < CLASSIC_W*CLASSIC_H; ++i) a->classic_frame[i] = palette[0];
+        render_world_to(a,a->classic_frame,CLASSIC_W,classic_viewport(),true);
+        hud_draw_classic(&a->hud,&a->campaign,a->classic_frame,palette);
+    } else {
+        box(a,0,0,SCREEN_W,SCREEN_H,0xff1a151bu);
+        render_world(a);
+        /* Only the film viewport is replaced. The DOS frame underneath
+           also contains controls that the Enhanced HUD normally covers. */
+        enhanced_hud(a,NULL);
+    }
+    a->x = x; a->y = y; a->yaw = yaw; a->pitch = pitch;
+    a->campaign.hour = hour;
+}
+
+static void draw_mist(App *a) {
+    opening_scene(a);
+    if (a->mist.stage != MIST_FILM) return;
+    unsigned frame = a->mist.frame;
+    if (a->mist_cached != frame+1) {
+        free(a->mist_image);
+        a->mist_image = NULL;
+        a->mist_cached = frame+1;
+        for (unsigned i = 0; i < a->game.image_count; ++i) {
+            const GdImageRef *ref = &a->game.images[i];
+            if (ref->archive || ref->index != a->game.interface_base+103+frame) continue;
+            unsigned w,h;
+            if (gd_decode_image(&a->game,i,&a->mist_image,&w,&h) && (w != 256 || h != 256)) {
+                free(a->mist_image);
+                a->mist_image = NULL;
+            }
+            break;
+        }
+    }
+    if (!a->mist_image) return;
+    bool raw = classic_display(a);
+    TalkLayout t = {.width=raw ? CLASSIC_W : SCREEN_W,.height=raw ? CLASSIC_H : SCREEN_H,
+                    .pixels=raw ? a->classic_frame : a->frame};
+    talk_art(&t,a->game.palettes[a->palette],a->mist_image,(Viewport){32,4,256,256});
+}
+
+/* CODE.2 +1c40c lays out RES0 base+41..43 in 8 by 16 units.
+   Keep the tile variation deterministic across redraws. */
+static void notice_piece(TalkLayout *t, const uint32_t *palette, const uint8_t *src,
+                         unsigned piece, int x, int y, int w, int h) {
+    src += piece*w*h;
+    for (int j = 0; j < h; ++j)
+        for (int i = 0; i < w; ++i) {
+            unsigned k = src[j*w+i];
+            if (k != 254) t->pixels[(y+j)*t->width+x+i] = palette[k];
+        }
+}
+
+static unsigned notice_tile(uint32_t *seed, unsigned choices) {
+    *seed = *seed*UINT32_C(0x41c64e6d)+12345;
+    return (((*seed >> 16)&32767)*choices)>>15;
+}
+
+static void notice_frame(App *a, TalkLayout *t, int height) {
+    if (!a->tried_notice_art) {
+        a->tried_notice_art = true;
+        static const unsigned w[] = {8,32,80}, h[] = {256,128,55};
+        for (unsigned i = 0; i < a->game.image_count; ++i) {
+            const GdImageRef *ref = &a->game.images[i];
+            unsigned k = ref->index-a->game.interface_base-41;
+            if (ref->archive || k >= 3 || a->notice_art[k]) continue;
+            unsigned width, rows;
+            if (gd_decode_image(&a->game,i,&a->notice_art[k],&width,&rows) && (width != w[k] || rows != h[k])) {
+                free(a->notice_art[k]);
+                a->notice_art[k] = NULL;
+            }
+        }
+    }
+    const uint32_t *pal = a->game.palettes[a->palette];
+    const uint8_t *tile = a->notice_art[0], *side = a->notice_art[1], *foot = a->notice_art[2];
+    if (!tile || !side || !foot) {
+        talk_fill(t,(Viewport){80,32,160,height},0xff411616u);
+        return;
+    }
+    uint32_t seed = a->voice_random;
+    int end = 32+height, middle = 32+(height-64)/2;
+    notice_piece(t,pal,tile,8,72,16,8,16);
+    notice_piece(t,pal,tile,11,240,16,8,16);
+    notice_piece(t,pal,tile,4,72,end,8,16);
+    notice_piece(t,pal,tile,7,240,end,8,16);
+    notice_piece(t,pal,side,0,48,middle,32,64);
+    notice_piece(t,pal,side,1,240,middle,32,64);
+    notice_piece(t,pal,foot,0,120,end,80,55);
+    for (int x = 80; x < 240; x += 8)
+        notice_piece(t,pal,tile,9+notice_tile(&seed,2),x,16,8,16);
+    for (int i = 0; i < 40; i += 8) {
+        notice_piece(t,pal,tile,5+notice_tile(&seed,2),80+i,end,8,16);
+        notice_piece(t,pal,tile,5+notice_tile(&seed,2),232-i,end,8,16);
+    }
+    for (int i = 0; i < middle-32; i += 16) {
+        notice_piece(t,pal,tile,12+notice_tile(&seed,2),72,32+i,8,16);
+        notice_piece(t,pal,tile,12+notice_tile(&seed,2),72,end-16-i,8,16);
+        notice_piece(t,pal,tile,14+notice_tile(&seed,2),240,32+i,8,16);
+        notice_piece(t,pal,tile,14+notice_tile(&seed,2),240,end-16-i,8,16);
+    }
+    for (int y = 32; y < end; y += 16)
+        for (int x = 80; x < 240; x += 8)
+            notice_piece(t,pal,tile,notice_tile(&seed,4),x,y,8,16);
+}
+
+static void opening_panel(App *a, TalkLayout *t, bool paint) {
+    const uint8_t *face = a->voice < campaign_size(&a->campaign) ? a->hud.portraits[a->voice] : NULL;
+    if (t->scale == 1) {
+        t->speech = (Viewport){85,126,150,192};
+        if (!paint) return;
+        opening_scene(a);
+        int lines = talk_rows(a,t,a->dialogue.text,150);
+        int height = (94+12*((lines < 16 ? lines : 16)+1)+31)&~31;
+        notice_frame(a,t,height);
+        talk_art(t,a->game.palettes[a->palette],face,(Viewport){134,36,48,80});
+        return;
+    }
+    if (face) { t->speech.x += 117; t->speech.w -= 117; }
+    int lines = talk_rows(a,t,a->dialogue.text,t->speech.w);
+    if (lines > t->speech.h/t->line) lines = t->speech.h/t->line;
+    t->speech.y = 510-lines*t->line;
+    if (t->speech.y > 410) t->speech.y = 410;
+    t->speech.h = lines*t->line > 100 ? lines*t->line : 100;
+    t->exit.y = t->previous.y = t->next.y = 533;
+    t->notice = (Viewport){65,529,414,60};
+    if (!paint) return;
+    opening_scene(a);
+    int top = t->speech.y-24;
+    box(a,0,top,SCREEN_W,SCREEN_H-top,0xff1a151bu);
+    box(a,0,top,SCREEN_W,2,0xffba8543u);
+    box(a,40,top+6,880,578-top,0xff775638u);
+    box(a,42,top+8,876,574-top,0xff331c20u);
+    box(a,45,top+11,870,568-top,0xff24191eu);
+    if (face) {
+        int left = 64, y = top+21;
+        box(a,left-2,y-2,100,104,0xffac8855u);
+        for (int j = 0; j < 100; ++j)
+            for (int i = 0; i < 96; ++i)
+                a->frame[(y+j)*SCREEN_W+left+i] = a->game.palettes[a->palette][face[(j*80/100)*48+i/2]];
+    }
+    box(a,64,520,833,1,0xff775638u);
+    for (int i = 0; i < 2; ++i) {
+        int x = i ? 912 : 41;
+        box(a,x,top+7,7,7,0xffdaae65u);
+        box(a,x+2,top+9,3,3,0xff7c3422u);
+    }
 }
 
 static TalkLayout talk_layout(App *a, bool paint) {
@@ -2915,9 +3451,23 @@ static TalkLayout talk_layout(App *a, bool paint) {
         : (TalkLayout){.width=960,.height=600,.scale=2,.line=24,.pixels=a->frame,
             .speech={522,44,378,250},.replies={58,332,844,118},.previous={506,469,94,32},
             .next={608,469,94,32},.exit={710,469,193,32},.notice={502,508,409,88}};
-    if (!d->words) t.speech = raw ? (Viewport){20,36,280,164} : (Viewport){66,58,828,228};
+    t.glyph_height = 11*t.scale;
+    bool reading = !raw && a->profile == PROFILE_ENHANCED && a->dialogue_style != TALK_ORIGINAL;
+    if (reading) {
+        t.tracking = 1;
+        t.line = a->dialogue_style == TALK_CLEAR ? 32 : 28;
+        if (a->dialogue_style == TALK_CLEAR && a->talk.glyphs) t.glyph_height = 30;
+        t.speech = (Viewport){528,52,360,240};
+        t.replies = (Viewport){60,334,840,112};
+    }
+    t.reply_line = reading ? 28 : t.line;
+    if (!d->words) t.speech = raw ? (Viewport){20,36,280,164} : (Viewport){66,58,828,reading ? 256 : 228};
     t.pages = 1;
-    if (paint) talk_background(a,&t);
+    bool opening = show_hud(a) && !d->words && d->stage == DIALOGUE_REPLY
+        && ((d->text_id >= 658 && d->text_id <= 667 && (a->level == 22 || a->level == 23))
+            || (a->level == 2 && (d->text_id == 717 || d->text_id == 743 || d->text_id == 761)));
+    if (opening) opening_panel(a,&t,paint);
+    else if (paint) talk_background(a,&t);
     if (a->replacement_choice) {
         int row = 0;
         for (unsigned i = 0; i < PARTY_CAPACITY; ++i) {
@@ -2933,7 +3483,7 @@ static TalkLayout talk_layout(App *a, bool paint) {
     }
     int line = 0;
     /* Retain the last speech page while paging through long responses. */
-    int rows = talk_rows(a,d->text,t.speech.w/t.scale);
+    int rows = talk_rows(a,&t,d->text,t.speech.w);
     unsigned last = rows ? (unsigned)((rows-1)/(t.speech.h/t.line)) : 0;
     talk_lines(a,&t,t.speech,&line,d->text,-1,d->page > last ? last : d->page,paint);
     if (paint && !rows && a->dialogue_speaker < a->map.placement_count) {
@@ -2950,15 +3500,15 @@ static TalkLayout talk_layout(App *a, bool paint) {
         /* A long speech cannot strand all the choices on an earlier page. */
         for (unsigned i = 0; i < d->choice_count; ++i)
             talk_lines(a,&t,t.replies,&line,d->choices[i].text,(int)i,d->page,paint);
-        if (line && d->page > (unsigned)((line-1)/(t.replies.h/t.line))) {
-            unsigned final = (unsigned)((line-1)/(t.replies.h/t.line));
+        if (line && d->page > (unsigned)((line-1)/(t.replies.h/t.reply_line))) {
+            unsigned final = (unsigned)((line-1)/(t.replies.h/t.reply_line));
             line = 0;
             for (unsigned i = 0; i < d->choice_count; ++i)
                 talk_lines(a,&t,t.replies,&line,d->choices[i].text,(int)i,final,paint);
         }
     }
     if (paint) {
-        if (a->message_time > 0 || t.pages > 1)
+        if ((!opening || raw) && (a->message_time > 0 || t.pages > 1))
             talk_fill(&t,raw ? (Viewport){165,339,145,58} : (Viewport){495,505,435,92},0xff241419u);
         for (unsigned i = 0; i < d->choice_count; ++i) {
             Viewport r = t.choice[i];
@@ -2968,7 +3518,7 @@ static TalkLayout talk_layout(App *a, bool paint) {
         if (a->message_time <= 0 && t.pages > 1) {
             char page[40];
             snprintf(page,sizeof(page),"Page %u of %u",d->page+1,t.pages);
-            talk_print(a,&t,t.notice.x,t.notice.y,page,strlen(page),0xffffdc8bu);
+            talk_print(a,&t,t.notice.x,t.notice.y,page,strlen(page),0xffffdc8bu,false);
         }
         if (a->message_time > 0) {
             line = 0;
@@ -2987,6 +3537,7 @@ static float talk_y(const App *a, float y) {
 }
 
 static void click_dialogue(App *a, float x, float y) {
+    if (mist_playing(a)) { skip_mist(a); return; }
     Dialogue *d = &a->dialogue;
     TalkLayout t = talk_layout(a,false);
     if (a->replacement_choice) {
@@ -3497,7 +4048,6 @@ static void render_enhanced(App *a) {
     if (a->view == EXPLORE) {
         render_world(a);
         if (a->minimap) render_map(a, true);
-        if (hud) hud_draw_art(&a->hud, a->frame, SCREEN_W, a->game.palettes[a->palette]);
         CrosshairTarget aim = {.door = -1};
         if (a->captured && !a->help && !a->inventory_open) aim = crosshair_target(a);
         int camp_type = aim.sprite.kind == SCENE_HIT_ORIGINAL ? camp_ground_type(a, aim.sprite.index) : -1;
@@ -3565,7 +4115,7 @@ static void render_enhanced(App *a) {
             }
             else if (state) prompt = state->fraction >= 1 ? "E CLOSE DOOR" : "E OPEN DOOR";
         }
-        if (hud) render_hud_status(a, prompt);
+        if (hud) enhanced_hud(a, prompt);
         else if (prompt) {
             int width = (int)strlen(prompt)*12+24;
             int x = (SCREEN_W-width)/2, y = VIEW_Y+VIEW_H-40;
@@ -3789,7 +4339,8 @@ static void developer_overlay(App *a) {
 }
 
 static void render(App *a) {
-    if (a->dialogue.stage != DIALOGUE_CLOSED) render_dialogue(a);
+    if (mist_playing(a)) draw_mist(a);
+    else if (a->dialogue.stage != DIALOGUE_CLOSED) render_dialogue(a);
     else if (classic_adventure(a)) render_classic(a);
     else {
         render_enhanced(a);
@@ -3846,7 +4397,7 @@ static bool maze_action(App *a, const GdCellEvent *event, const uint8_t *actions
 #include "zero_step.h"
 
 static bool key_area(unsigned level) {
-    return castle_key_area(level) || level == 0 || (level >= 3 && level <= 6) || level == 1 || level == 18 || level == 8 || level == 10;
+    return castle_key_area(level) || level <= 8 || level == 18 || level == 10;
 }
 
 #include "castle_step.h"
@@ -3875,10 +4426,12 @@ static void interact_wall_switch(App *a, const GdCellEvent *event) {
         if (maze_action(a,event,actions,count)) say(a,lock ? "UNLOCKED" : "LEVER MOVED");
         return;
     }
-    if (lock || a->level == 1) {
+    bool side_switch = !lock && (a->level == 2 || a->level == 19);
+    if (lock || a->level == 1 || side_switch) {
         /* Validate both halves of the paired gate and all plate changes
            before committing the keyhole or moving any door. */
         WorldDoor *doors[2];
+        bool toggle[2];
         unsigned used = 1, total = 0;
         if (!count || count > 5) return;
         for (unsigned i = 0; i < count; ++i) {
@@ -3890,7 +4443,8 @@ static void interact_wall_switch(App *a, const GdCellEvent *event) {
                 changes[used++] = (WorldChange){a->level,plate->record_offset,WORLD_EVENT_FLAGS,plate->raw[1] & ~4u};
                 continue;
             }
-            if (op[0] || total == 2) return;
+            if ((op[0] && !(side_switch && op[0] == 2)) || total == 2) return;
+            toggle[total] = op[0] == 2;
             int index = active_door(a,op[2],op[1]);
             if (index < 0) return;
             WorldDoor *door = door_state(a,(unsigned)index);
@@ -3903,8 +4457,15 @@ static void interact_wall_switch(App *a, const GdCellEvent *event) {
         if (lock) changes[0].value = event->raw[1] & ~4u;
         if (!total || !world_state_commit(&a->world,changes,used)) return;
         for (unsigned i = 0; i < used; ++i) apply_world_change(&a->map,changes+i);
+        /* C+21075 and C+21153. A failed key test stays silent. The
+           sound for a switch uses the first bank, even on a side face. */
+        unsigned texture = a->map.materials[0][material(a,event->raw[5],event->raw[4])];
+        world_sound(a,lock ? 6 : audio_switch_offset(texture),1,2);
         /* Op 0 requests OPEN even when the lever itself flips back. */
-        for (unsigned i = 0; i < total; ++i) world_door_set_open(doors[i],true);
+        for (unsigned i = 0; i < total; ++i) {
+            if (toggle[i]) toggle_door(a,doors[i]);
+            else command_door(a,doors[i],true);
+        }
         say(a,lock ? "DOOR UNLOCKED" : "LEVER MOVED");
         return;
     }
@@ -3947,7 +4508,7 @@ static void interact_wall_switch(App *a, const GdCellEvent *event) {
     }
     if (!world_state_commit(&a->world,changes,used)) return;
     if (launch) area_trap_launch(&a->trap);
-    if (toggle) world_door_toggle(toggle);
+    if (toggle) toggle_door(a,toggle);
     unsigned x = event->raw[5], y = event->raw[4];
     if (x < a->map.width && y < a->map.height) {
         unsigned material = a->map.cells[y*a->map.width+x] & 63;
@@ -4070,11 +4631,33 @@ static bool crypt_group(App *a, unsigned group, bool after_movie) {
     }
     if (!door || !world_state_commit(&a->world,disabled,used)) return false;
     for (unsigned i = 0; i < used; ++i) apply_world_change(&a->map,&disabled[i]);
-    if (!obstructed) world_door_toggle(door);
+    if (!obstructed) toggle_door(a,door);
     return true;
 }
 
 #include "crypt_step.h"
+
+/* C+2a8, area 28. Group 4 closes five doors on arrival and group
+   5 closes the remaining three on departure. Each door independently
+   ignores an obstruction. The other plates open or toggle. */
+static void side_plate(App *a, unsigned group) {
+    const uint8_t *ops;
+    unsigned count;
+    if (group > 12 || !gd_area_actions(&a->game,28,group,&ops,&count) || !count || count > 5) return;
+    WorldDoor *doors[5];
+    for (unsigned i = 0; i < count; ++i) {
+        const uint8_t *op = ops+5*i;
+        int index = active_door(a,op[2],op[1]);
+        if (index < 0 || op[0] > 2 || op[3] || op[4]) return;
+        doors[i] = doorway_occupied(a,(unsigned)index) ? NULL : door_state(a,(unsigned)index);
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        WorldDoor *door = doors[i];
+        if (!door || door->moving) continue;
+        if (ops[5*i] == 2) toggle_door(a,door);
+        else command_door(a,door,ops[5*i] == 0);
+    }
+}
 
 static void dispatch_story_notice(App *a, const GdCellEvent *event) {
     static const struct { unsigned event, text, prerequisite, speaker_class; } notices[] = {
@@ -4083,6 +4666,10 @@ static void dispatch_story_notice(App *a, const GdCellEvent *event) {
     if (!(event->raw[1] & 4)) return;
     const uint8_t *actions;
     unsigned count, notice = 0;
+    if (a->level == 28) {
+        side_plate(a,event->raw[2]);
+        return;
+    }
     if (a->level == 10 && event->raw[2] == 3) {
         chapel_arrival(a);
         return;
@@ -4130,17 +4717,31 @@ static void dispatch_story_notice(App *a, const GdCellEvent *event) {
         } else return;
     }
     unsigned index = 0;
-    if (a->level == 1 && notice == 32) {
+    if (a->level == 2 && notice == 52) {
+        /* C+1dbc7 uses selector 10 (+1cb44). The once flag is set
+           even when nobody meets the current intelligence threshold. */
+        if (campaign_flag(&a->campaign,180)) return;
+        for (unsigned i = 0; i < campaign_size(&a->campaign); ++i) {
+            const CampaignMember *m = a->campaign.party+i;
+            if (m->hp > 0 && m->attributes[INTELLIGENCE] > 16) {
+                if (offer_party_notice(a,743,180)) a->voice = i;
+                return;
+            }
+        }
+        campaign_set_flag(&a->campaign,180);
+        return;
+    }
+    if ((a->level == 1 || a->level == 2) && notice == 32) {
         for (unsigned i = 0; i < campaign_size(&a->campaign); ++i) {
             CampaignMember *m = a->campaign.party+i;
             if (m->hp > 0 && m->race == 5 && campaign_roll(&a->campaign,1,2,0,0) == 1) {
-                offer_party_notice(a,717,0);
+                if (offer_party_notice(a,717,0)) a->voice = i;
                 break;
             }
         }
         return;
     }
-    if ((a->level == 8 && (notice == 39 || notice == 70 || notice == 72))
+    if ((a->level == 2 && notice == 71) || (a->level == 8 && (notice == 39 || notice == 70 || notice == 72))
         || (a->level == 1 && (notice == 38 || notice == 68))) {
         if (count == 2 && actions[5] == 1 && actions[6] == event->raw[4] && actions[7] == event->raw[5]) {
             WorldChange disable = {a->level,event->record_offset,WORLD_EVENT_FLAGS,event->raw[1] & ~4u};
@@ -4148,7 +4749,10 @@ static void dispatch_story_notice(App *a, const GdCellEvent *event) {
             apply_world_change(&a->map,&disable);
         }
         unsigned text = notice == 38 ? 723 : notice == 39 ? 724 : 761;
-        if (offer_party_notice(a,text,128+notice)) campaign_roll(&a->campaign,1,4,0,0);
+        if (offer_party_notice(a,text,128+notice)) {
+            if (a->level == 2) a->voice = opening_voice(a,text);
+            campaign_roll(&a->campaign,1,4,0,0);
+        }
         return;
     }
     if (a->level == 11 && notice == 101) {
@@ -4183,7 +4787,17 @@ static bool enter_area_portal(App *a, const GdCellEvent *event) {
         ((uint32_t)event->raw[8] << 16) | 0x8000,
         a->yaw * 180 / PI - 90 + event->raw[9] * 45
     };
-    if (load_area(a, arrival.level, &arrival)) return true;
+    /* C+2d564 checks the source cell before changing the active map. */
+    bool cue = a->level == arrival.level;
+    for (unsigned i = 0; !cue && i < a->map.placement_count; ++i) {
+        const GdPlacement *p = &a->map.placements[i];
+        cue = p->kind == GD_PLACEMENT_AUXILIARY && p->type_id == 173
+            && p->x_fixed>>16 == event->raw[5] && p->y_fixed>>16 == event->raw[4];
+    }
+    if (load_area(a, arrival.level, &arrival)) {
+        if (cue) audio_event(&a->audio,"portal",7,255,1,1);
+        return true;
+    }
     say(a, "CANNOT ENTER AREA");
     return false;
 }
@@ -4192,6 +4806,19 @@ static void dispatch_cell_entry(App *a, double old_x, double old_y) {
     if (!a->campaign.active) return;
     int x = (int)floor(a->x), y = (int)floor(a->y);
     if (x == (int)floor(old_x) && y == (int)floor(old_y)) return;
+    /* C+2dcf2 and C+2ddf1 test departure and arrival independently. */
+    if (a->game.sound_bases_available) {
+        for (int i = 0; i < 2; ++i) {
+            unsigned cx = i ? x : (int)floor(old_x), cy = i ? y : (int)floor(old_y);
+            if (cx < a->map.width && cy < a->map.height && (a->map.cells[cy*a->map.width+cx] & 0x800))
+                audio_event(&a->audio,"concealed passage",a->game.world_sound_base+10,255,1,4);
+        }
+    }
+    if (a->level == 28) {
+        const GdCellEvent *old = gd_cell_event(&a->map,(int)floor(old_x),(int)floor(old_y));
+        if (old && old->raw[0] == 3 && (old->raw[1] & 4) && old->raw[3] != 255)
+            side_plate(a,old->raw[3]);
+    }
     if (a->level == 5) {
         /* C+0x2dd32. Plates with a matching release group act again on departure. */
         const GdCellEvent *old = gd_cell_event(&a->map,(int)floor(old_x),(int)floor(old_y));
@@ -4256,7 +4883,11 @@ static bool try_area_threshold(App *a, double x, double y) {
         bool chapel = (tx == 22 && ty == 92 && ((a->level == 11 && destination == 10)
                     || (a->level == 10 && destination == 11)))
                     || ((a->level == 8 && destination == 15) || (a->level == 15 && destination == 8));
-        if (!chapel && !library && !tavern && !stairs && !house && !cellar && !church && !woods && !south
+        /* Only the reciprocal wall events with clear stock arrivals.
+           Destination coordinates and relative facing come from each record. */
+        bool side = (a->level == 0 && destination == 2) || (a->level == 2 && destination == 0)
+                 || (a->level == 12 && destination == 28) || (a->level == 28 && destination == 12);
+        if (!side && !chapel && !library && !tavern && !stairs && !house && !cellar && !church && !woods && !south
             && !castle_threshold(a->level,event->raw) && !castle_stairs(a->level,destination,tx,ty)) continue;
         uint16_t cell = a->map.cells[ty*a->map.width + tx];
         if ((cell & 0x1800) != 0x1000 || !(cell & 63)) continue;
@@ -4451,6 +5082,24 @@ static void capture(App *a, SDL_Window *window, bool enabled) {
     }
 }
 
+/* The last pickup opens a chain of three replies across a level load.
+   Keep the pointer free until the final reply has actually closed. */
+static void dialogue_capture(App *a, SDL_Window *window) {
+    if (a->dialogue.stage != DIALOGUE_CLOSED) {
+        if (a->captured) {
+            if (a->profile == PROFILE_ENHANCED && a->mist.stage == MIST_WALK)
+                a->mist_resume_capture = true;
+            capture(a,window,false);
+        }
+    } else if (a->mist_resume_capture && a->mist.stage == MIST_IDLE) {
+        a->mist_resume_capture = false;
+        if (window && a->profile == PROFILE_ENHANCED && a->level == 23
+            && a->view == EXPLORE && !a->help && !a->inventory_open && !a->spellbook_open
+            && a->pause.mode == PAUSE_CLOSED && a->slots.mode == SLOTS_CLOSED)
+            capture(a,window,true);
+    }
+}
+
 static void mouse_look(App *a, double xrel, double yrel) {
     if (!a->captured || a->view != EXPLORE || a->help || a->inventory_open || a->spellbook_open
         || a->dialogue.stage != DIALOGUE_CLOSED
@@ -4541,6 +5190,8 @@ static void open_spellbook(App *a, SDL_Window *window) {
     capture(a, window, false);
 }
 
+static void cast_on_member(App *a, SDL_Window *window, unsigned member);
+
 static void select_spell(App *a, SDL_Window *window, unsigned spell) {
     CampaignCast status = campaign_spell_status(&a->game, &a->campaign, a->spell_member, spell);
     if (status != CAST_OK) {
@@ -4549,7 +5200,8 @@ static void select_spell(App *a, SDL_Window *window, unsigned spell) {
         return;
     }
     a->pending_spell = spell+1;
-    if (spell == SPELL_MAGIC_MISSILE) {
+    if (spell == SPELL_IMPROVED_IDENTIFY) cast_on_member(a, window, a->spell_member);
+    else if (spell == SPELL_MAGIC_MISSILE) {
         close_spellbook(a, window);
         say(a, "MAGIC MISSILE: AIM AND CLICK. ESC CANCELS");
     }
@@ -4562,11 +5214,12 @@ static void cast_on_member(App *a, SDL_Window *window, unsigned member) {
         say(a, "CHOOSE A LIVING PARTY MEMBER");
         return;
     }
-    /* Successful party-target dispatch at C+0xa443. */
+    /* Party picker at C+a443, or the direct caster effect at C+be28. */
     if (a->game.sound_bases_available) {
         unsigned offset = spell == SPELL_ARMOR ? 3 : spell == SPELL_BLUR ? 6 :
+                          spell == SPELL_IMPROVED_IDENTIFY ? 45 : spell == SPELL_HEAL ? 38 :
                           spell == SPELL_CURE_SERIOUS ? 17 : spell == SPELL_CURE_CRITICAL ? 14 : 16;
-        audio_request(&a->audio, a->game.spell_sound_base+offset, 255, 0, 1);
+        audio_event(&a->audio, "party spell", a->game.spell_sound_base+offset, 255, 0, 1);
     }
     a->pending_spell = 0;
     close_spellbook(a, window);
@@ -4575,8 +5228,19 @@ static void cast_on_member(App *a, SDL_Window *window, unsigned member) {
     spell_name(a, spell, name, sizeof(name));
     if (spell == SPELL_ARMOR || spell == SPELL_BLUR)
         snprintf(message, sizeof(message), "%s: %s PROTECTED", name, target->name);
+    else if (spell == SPELL_IMPROVED_IDENTIFY)
+        snprintf(message, sizeof(message), "%s: %d NEW", name, result.amount);
     else snprintf(message, sizeof(message), "%s: %s +%d HP", name, target->name, result.amount);
     say(a, message);
+}
+
+static void missile_sound(App *a) {
+    if (!a->game.sound_bases_available) return;
+    unsigned id = a->game.spell_sound_base+56;
+    audio_event(&a->audio,"missile launch",id,255,0,1);
+    AudioRequest *launch = &a->audio.requests[0];
+    if (launch->pending && launch->id == id && launch->priority == 1)
+        launch->follow = id+2; /* Impact at +57. Zero is reserved. */
 }
 
 static void cast_at_target(App *a, SDL_Window *window, SceneHit aim) {
@@ -4597,11 +5261,12 @@ static void cast_at_target(App *a, SDL_Window *window, SceneHit aim) {
     a->pending_spell = 0;
     char message[96];
     snprintf(message, sizeof(message), "MAGIC MISSILE HITS FOR %d", result.amount);
-    if (result.amount && assassin) {
-        damage_opening(a, result.amount);
-        if (a->campaign.assassin_hp <= 0)
-            snprintf(message, sizeof(message), "MAGIC MISSILE DEFEATED ASSASSIN. RECOVER THE FOUR ITEMS");
-    } else if (result.amount && !damage_npc(a, window, aim.index, result.amount)) {
+    bool defeated = false;
+    if (result.amount && assassin) damage_opening(a,result.amount);
+    else if (result.amount) defeated = !damage_npc(a,window,aim.index,result.amount);
+    missile_sound(a);
+    if (assassin && a->campaign.assassin_hp <= 0) return;
+    if (defeated) {
         if (a->dialogue.stage != DIALOGUE_CLOSED || live_npc_target(a, aim.index)) return;
         const uint8_t *name = campaign_npc(&a->game, type);
         snprintf(message, sizeof(message), "MAGIC MISSILE %d DAMAGE. %.20s DEFEATED", result.amount,
@@ -5155,6 +5820,7 @@ static void creation_key(App *a, SDL_Window *window, SDL_Keycode key) {
                 return;
             }
             creation_page(a, window, CREATION_CLOSED);
+            opening_reply(a,opening_line(&a->campaign,false));
         }
     }
 }
@@ -5301,6 +5967,10 @@ static bool developer_key(App *a, SDL_Keycode key) {
 }
 
 static void key_event(App *a, SDL_Window *window, SDL_Keycode key) {
+    if (mist_playing(a) && key != SDLK_F10) {
+        if (key == SDLK_SPACE || key == SDLK_RETURN || key == SDLK_ESCAPE) skip_mist(a);
+        return;
+    }
     if (key == SDLK_F10) a->running = false;
     else if (key == SDLK_F8 && a->campaign.active) {
         bool to_classic = a->profile != PROFILE_CLASSIC;
@@ -5534,9 +6204,16 @@ static bool find_data(GameData *game, const char *specified, const char *origina
 }
 
 static void release_session(App *a) {
+    a->talk_sound.active = false;
     for (unsigned i = 0; i < 4; ++i) free(a->talk.panel[i]);
     free(a->talk.portrait);
     free(a->talk.glyphs);
+    free(a->mist_image);
+    for (int i = 0; i < 3; ++i) free(a->notice_art[i]);
+    free(a->surface_depth);
+    free(a->scene_workspace.storage);
+    free(a->model);
+    free(a->outdoor);
     free(a->art); free(a->sky); free(a->wall_depth);
     free_adventure(a);
     scene_free(&a->scene);
@@ -5589,7 +6266,7 @@ static void reset_session(App *a, SDL_Window *window) {
     audio_stop(&a->audio);
     release_session(a);
     free(a->classic_font.pixels);
-    App fresh = {.developer = a->developer, .game = a->game, .audio = a->audio, .walls = a->walls, .frame = a->frame,
+    App fresh = {.dialogue_style = a->dialogue_style, .graphics = a->graphics, .developer = a->developer, .game = a->game, .audio = a->audio, .walls = a->walls, .frame = a->frame,
                  .profile = a->profile, .classic_frame = a->classic_frame, .classic_cursor = a->classic_cursor,
                  .view = EXPLORE, .running = true, .no_hud = a->no_hud, .image = a->image,
                  .invert_mouse_y = a->invert_mouse_y, .mouse_sensitivity = a->mouse_sensitivity,
@@ -5627,7 +6304,10 @@ static void menu_choice(App *a, ApplicationFlow *flow, SDL_Window *window, MenuC
         } else flow->state = APPLICATION_CREATE;
         break;
     case MENU_QUICK:
-        if (start_campaign(a, seed)) flow->state = APPLICATION_QUICK;
+        if (start_campaign(a, seed)) {
+            flow->state = APPLICATION_QUICK;
+            opening_reply(a,opening_line(&a->campaign,false));
+        }
         else {
             fprintf(stderr, "Cannot start Quick Start: %s\n", a->game.error);
             reset_session(a, window);
@@ -5660,10 +6340,11 @@ static unsigned adjust_volume(unsigned value, int direction) {
 static bool save_defaults(App *a, ApplicationFlow *flow) {
     AudioDefaults audio = {a->audio.music_volume, a->audio.effects_volume,
                            a->audio.music_muted, a->audio.effects_muted, true};
-    if (!flow->preferences) return defaults_write(a->settings_path, a->game.directory, a->profile, audio);
+    if (!flow->preferences) return preferences_write(a->settings_path, a->game.directory, a->profile, audio, a->graphics);
     SetupPreferences next = *flow->preferences;
     next.profile = a->profile;
     next.audio = audio;
+    next.graphics = a->graphics;
     /* Retain installation, ROM paths and backend from setup, including under CLI overrides. */
     if (!setup_preferences_write(a->settings_path, &next)) return false;
     *flow->preferences = next;
@@ -5678,7 +6359,11 @@ static void change_setting(App *a, ApplicationFlow *flow, int direction) {
     case EFFECTS_SWITCH: audio_mute_effects(&a->audio, !a->audio.effects_muted); break;
     case EFFECTS_LEVEL: a->audio.effects_volume = adjust_volume(a->audio.effects_volume, direction); break;
     case BACKEND:
-        if (a->pause.options) break;
+        if (a->pause.options) {
+            a->pause.graphics_open = a->profile == PROFILE_ENHANCED;
+            a->pause.graphics_row = FX_MASTER;
+            break;
+        }
         flow->requested = (MusicBackend)((flow->requested+3+direction)%3);
         flow->music_error[0] = 0;
         audio_configure_music(&a->audio, &a->game, flow->requested, flow->rom_dir, flow->library,
@@ -5700,6 +6385,7 @@ static void change_setting(App *a, ApplicationFlow *flow, int direction) {
             a->enhanced_capture = a->pause.restore_relative = a->pause.restore_capture = false;
         }
         if (flow->setting == RESTORE_DEFAULTS) {
+            a->graphics = (GraphicsSettings){0};
             a->audio.music_volume = a->audio.effects_volume = 100;
             a->audio.music_muted = false;
             audio_mute_effects(&a->audio, false);
@@ -5719,15 +6405,91 @@ static void change_setting(App *a, ApplicationFlow *flow, int direction) {
     }
 }
 
+/* Enhanced reuses the backend row, which can only change at the title. */
+enum { GRAPHICS_LINE = 39, FX_RESET = FX_COUNT, FX_SAVE, FX_BACK, FX_ROWS };
+static bool graphics_menu(const App *a) {
+    return a->profile == PROFILE_ENHANCED && a->pause.options;
+}
+
+static void render_graphics(App *a, const ApplicationFlow *flow) {
+    static const char *const names[FX_ROWS] = {
+        "EXPERIMENTAL GRAPHICS", "CRT MONITOR", "CRT VIGNETTE", "DYNAMIC LIGHTING",
+        "ATMOSPHERIC FOG", "VOLUMETRIC LIGHT AND FOG", "VOXEL MODELS", "OUTDOOR SKY",
+        "RESET GRAPHICS", "SAVE DEFAULTS", "BACK"
+    };
+    static const char *const values[FX_COUNT][4] = {
+        {"OFF","ON"}, {"OFF","SUBTLE","CLASSIC VGA","ARCADE"}, {"PRESET","OFF","SOFT","DEEP"},
+        {"OFF","LOW","HIGH"}, {"OFF","LOW","HIGH"}, {"OFF","LOW","HIGH"},
+        {"OFF","ON"}, {"ORIGINAL","ENHANCED"}
+    };
+    const uint32_t ink = 0xffe6d4b8u, gold = 0xffffcc83u;
+    box(a, 0, 0, SCREEN_W, SCREEN_H, 0xff261e21u);
+    label(a, SLOT_LEFT, 34, "EXPERIMENTAL GRAPHICS", 3, ink);
+    label(a, SLOT_LEFT, 72, a->graphics.value[FX_MASTER] ?
+          "ENHANCED    /    CHANGES TAKE EFFECT ON RESUME" :
+          "MASTER OFF    /    YOUR PRESETS ARE INACTIVE", 1, gold);
+    for (unsigned i = 0; i < FX_ROWS; ++i) {
+        int y = SETTINGS_TOP+(int)i*GRAPHICS_LINE;
+        bool active = i == a->pause.graphics_row;
+        box(a, SLOT_LEFT, y, SLOT_WIDTH, GRAPHICS_LINE-5, active ? 0xff675032u : 0xff3a3028u);
+        label(a, SLOT_LEFT+12, y+10, names[i], 2, active ? gold : ink);
+        if (i >= FX_COUNT) continue;
+        int x = SLOT_LEFT+SLOT_WIDTH-210;
+        box(a, x, y+2, 203, 30, 0xff241e1bu);
+        label(a, x+10, y+10, "-", 2, ink);
+        label(a, x+182, y+10, "+", 2, ink);
+        const char *value = values[i][a->graphics.value[i]];
+        label(a, x+101-6*(int)strlen(value), y+10, value, 2, i && !a->graphics.value[0] ? 0xffb59477u : gold);
+    }
+    label(a, SLOT_LEFT, 539, flow->profile_status ? flow->profile_status :
+          "SAVE DEFAULTS STORES GRAPHICS, AUDIO AND EXPERIENCE", 1, ink);
+    label(a, SLOT_LEFT, 566, "ARROWS SELECT / ADJUST    ENTER APPLY    ESC BACK", 1, ink);
+}
+
+static void graphics_event(App *a, ApplicationFlow *flow, SDL_Renderer *renderer, SDL_Event event) {
+    unsigned *row = &a->pause.graphics_row;
+    int direction = 1;
+    if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+        SDL_Keycode key = event.key.key;
+        if (key == SDLK_ESCAPE) *row = FX_BACK;
+        else if (key == SDLK_UP || key == SDLK_DOWN) {
+            *row = (*row+(key == SDLK_UP ? FX_ROWS-1 : 1))%FX_ROWS;
+            return;
+        } else if (*row < FX_COUNT && (key == SDLK_LEFT || key == SDLK_RIGHT))
+            direction = key == SDLK_LEFT ? -1 : 1;
+        else if (key != SDLK_RETURN && key != SDLK_KP_ENTER && key != SDLK_SPACE) return;
+    } else {
+        bool click = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT;
+        if ((!click && event.type != SDL_EVENT_MOUSE_MOTION) ||
+            !SDL_ConvertEventToRenderCoordinates(renderer, &event)) return;
+        float x = click ? event.button.x : event.motion.x, y = click ? event.button.y : event.motion.y;
+        if (!(x >= SLOT_LEFT && x < SLOT_LEFT+SLOT_WIDTH && y >= SETTINGS_TOP &&
+              y < SETTINGS_TOP+FX_ROWS*GRAPHICS_LINE) || (int)(y-SETTINGS_TOP)%GRAPHICS_LINE >= GRAPHICS_LINE-5) return;
+        *row = (unsigned)(y-SETTINGS_TOP)/GRAPHICS_LINE;
+        if (!click || event.button.clicks > 1) return;
+        if (x >= SLOT_LEFT+SLOT_WIDTH-210 && x < SLOT_LEFT+SLOT_WIDTH-173) direction = -1;
+    }
+    flow->profile_status = NULL;
+    if (*row < FX_COUNT) {
+        int count = 1+(int)graphics_max(*row);
+        unsigned char *v = &a->graphics.value[*row];
+        *v = (unsigned char)((*v+count+direction)%count);
+    } else if (*row == FX_RESET) a->graphics = (GraphicsSettings){0};
+    else if (*row == FX_SAVE) flow->profile_status = save_defaults(a, flow) ?
+        "DEFAULTS SAVED" : "COULD NOT SAVE DEFAULTS. SESSION ONLY";
+    else a->pause.graphics_open = false;
+}
+
 static void render_settings(App *a, const ApplicationFlow *flow) {
     const uint32_t ink = 0xffe6d4b8u;
+    if (graphics_menu(a) && a->pause.graphics_open) { render_graphics(a, flow); return; }
     char backend[80], music[30], effects[30], experience[36];
     snprintf(backend, sizeof(backend), "BACKEND: %s", backend_name(flow->requested));
     snprintf(music, sizeof(music), "MUSIC VOLUME: %u PERCENT", a->audio.music_volume);
     snprintf(effects, sizeof(effects), "EFFECTS VOLUME: %u PERCENT", a->audio.effects_volume);
     snprintf(experience, sizeof(experience), "EXPERIENCE: %s", profile_name(a->profile));
     const char *rows[] = {a->audio.music_muted ? "MUSIC: OFF" : "MUSIC: ON", music,
-        a->audio.effects_muted ? "EFFECTS: OFF" : "EFFECTS: ON", effects, backend, experience,
+        a->audio.effects_muted ? "EFFECTS: OFF" : "EFFECTS: ON", effects, graphics_menu(a) ? "EXPERIMENTAL GRAPHICS" : backend, experience,
         "RESTORE DEFAULTS", "SAVE DEFAULTS", "BACK"};
     box(a, 0, 0, SCREEN_W, SCREEN_H, 0xff261e21u);
     label(a, SLOT_LEFT, 34, a->pause.options ? "ADVENTURE OPTIONS" : "SETTINGS", 3, ink);
@@ -5735,10 +6497,10 @@ static void render_settings(App *a, const ApplicationFlow *flow) {
     for (unsigned i = 0; i < SETTINGS_ROWS; ++i) {
         int y = SETTINGS_TOP+(int)i*SETTINGS_LINE;
         box(a, SLOT_LEFT, y, SLOT_WIDTH, SETTINGS_LINE-5, i == flow->setting ? 0xff675032u : 0xff3a3028u);
-        bool locked = i == BACKEND && a->pause.options;
+        bool locked = i == BACKEND && a->pause.options && !graphics_menu(a);
         label(a, SLOT_LEFT+12, y+13, rows[i], 2, locked ? 0xffaa9992u : ink);
         if (locked) label(a, SLOT_LEFT+SLOT_WIDTH-130, y+15, "CHANGE AT TITLE", 1, ink);
-        else if (i == MUSIC_LEVEL || i == EFFECTS_LEVEL || i == BACKEND) {
+        else if (i == MUSIC_LEVEL || i == EFFECTS_LEVEL || (i == BACKEND && !a->pause.options)) {
             int left = SLOT_LEFT+SLOT_WIDTH-130;
             box(a, left, y+3, 60, 32, 0xff241e1bu);
             box(a, left+65, y+3, 60, 32, 0xff241e1bu);
@@ -5785,6 +6547,7 @@ static void confirm_menu_return(App *a, ApplicationFlow *flow, SDL_Window *windo
 }
 
 static void settings_event(App *a, ApplicationFlow *flow, SDL_Renderer *renderer, SDL_Event event) {
+    if (graphics_menu(a) && a->pause.graphics_open) { graphics_event(a, flow, renderer, event); return; }
     bool key = event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat;
     bool click = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT;
     if (key) {
@@ -5798,7 +6561,7 @@ static void settings_event(App *a, ApplicationFlow *flow, SDL_Renderer *renderer
         } else if (code == SDLK_UP || code == SDLK_DOWN) {
             do {
                 flow->setting = (flow->setting + (code == SDLK_UP ? SETTINGS_ROWS-1 : 1))%SETTINGS_ROWS;
-            } while (a->pause.options && flow->setting == BACKEND);
+            } while (a->pause.options && !graphics_menu(a) && flow->setting == BACKEND);
         } else if (code == SDLK_RETURN || code == SDLK_KP_ENTER ||
                    (flow->setting <= EXPERIENCE && (code == SDLK_LEFT || code == SDLK_RIGHT)))
             change_setting(a, flow, code == SDLK_LEFT ? -1 : 1);
@@ -5807,10 +6570,10 @@ static void settings_event(App *a, ApplicationFlow *flow, SDL_Renderer *renderer
         if (!(x >= SLOT_LEFT && x < SLOT_LEFT+SLOT_WIDTH && y >= SETTINGS_TOP
               && y < SETTINGS_TOP+SETTINGS_ROWS*SETTINGS_LINE)) return;
         unsigned row = (unsigned)(y-SETTINGS_TOP)/SETTINGS_LINE;
-        if ((int)(y-SETTINGS_TOP)%SETTINGS_LINE >= SETTINGS_LINE-5 || (row == BACKEND && a->pause.options)) return;
+        if ((int)(y-SETTINGS_TOP)%SETTINGS_LINE >= SETTINGS_LINE-5 || (row == BACKEND && a->pause.options && !graphics_menu(a))) return;
         flow->setting = row;
         if (!click) return;
-        if (row == MUSIC_LEVEL || row == EFFECTS_LEVEL || row == BACKEND) {
+        if (row == MUSIC_LEVEL || row == EFFECTS_LEVEL || (row == BACKEND && !a->pause.options)) {
             float offset = x - (SLOT_LEFT+SLOT_WIDTH-130);
             if (offset >= 0 && offset < 125 && (offset < 60 || offset >= 65))
                 change_setting(a, flow, offset < 60 ? -1 : 1);
@@ -6273,12 +7036,15 @@ static bool adventure_key(const App *a, const bool *keys, SDL_Scancode code) {
     return keys[code] && !a->pause.held_keys[code];
 }
 
+#include "adventure_sound.h"
+
 static void step_adventure_frame(App *a, SDL_Window *window, bool enabled, bool classic_input,
                                  const bool *keys, double now, double *previous) {
     double dt = now-*previous;
     *previous = now;
     bool transition = a->pause.transition;
     a->pause.transition = false;
+    if (enabled && mist_playing(a)) { step_mist(a,dt); return; }
     if (!enabled || transition || a->pause.mode != PAUSE_CLOSED
         || a->slots.mode != SLOTS_CLOSED || a->creation.stage != CREATION_CLOSED
         || a->view != EXPLORE || a->help || a->dialogue.stage != DIALOGUE_CLOSED) return;
@@ -6300,6 +7066,7 @@ static void step_adventure_frame(App *a, SDL_Window *window, bool enabled, bool 
     if (a->dialogue.stage != DIALOGUE_CLOSED) capture(a, window, false);
     step_campaign(a, dt);
     step_visual_animation(a, dt);
+    adventure_sound(a,dt);
 }
 
 static bool test_engine(App *a) {
@@ -6495,8 +7262,9 @@ int main(int argc, char **argv) {
     bool menu_requested = false, skip_intro = false, explore_requested = false;
     bool setup_requested = false, music_override = false, developer = false;
     int profile_override = -1;
+    DialogueStyle dialogue_style = TALK_ORIGINAL;
     bool no_audio = false, mute_effects = false, mute_music = false;
-    unsigned effects_volume = 100, music_volume = 100;
+    unsigned effects_volume = 100, music_volume = 100, stereo_width = 0;
     bool effects_override = false, volume_override = false;
     bool camera_set = false, hide_original_entities = false;
     double camera_pose[3] = {0};
@@ -6515,6 +7283,16 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--intro")) show_intro = true;
         else if (!strcmp(argv[i], "--menu")) menu_requested = true;
         else if (!strcmp(argv[i], "--setup")) setup_requested = true;
+        else if (!strcmp(argv[i], "--dialogue-style") && i+1 < argc) {
+            const char *style = argv[++i];
+            if (!strcmp(style,"original")) dialogue_style = TALK_ORIGINAL;
+            else if (!strcmp(style,"spaced")) dialogue_style = TALK_SPACED;
+            else if (!strcmp(style,"clear")) dialogue_style = TALK_CLEAR;
+            else {
+                fprintf(stderr,"Dialogue style must be original, spaced or clear\n");
+                return 2;
+            }
+        }
         else if (!strcmp(argv[i], "--skip-intro")) skip_intro = true;
         else if (!strcmp(argv[i], "--explore")) explore_requested = true;
         else if (!strcmp(argv[i], "--classic") || !strcmp(argv[i], "--enhanced")) {
@@ -6537,7 +7315,9 @@ int main(int argc, char **argv) {
             else if (!strcmp(value, "cm32l")) music_backend = MUSIC_CM32L;
             else { fprintf(stderr, "Choose music backend adlib, mt32, or cm32l\n"); return 2; }
         }
-        else if ((!strcmp(argv[i], "--sfx-volume") || !strcmp(argv[i], "--music-volume")) && i+1 < argc) {
+        else if ((!strcmp(argv[i], "--sfx-volume") || !strcmp(argv[i], "--music-volume")
+                  || !strcmp(argv[i], "--spatial-effects")) && i+1 < argc) {
+            bool spatial = !strcmp(argv[i], "--spatial-effects");
             bool music = !strcmp(argv[i], "--music-volume");
             const char *value = argv[++i];
             char *end;
@@ -6545,7 +7325,8 @@ int main(int argc, char **argv) {
             if (end == value || *end || volume > 100) {
                 fprintf(stderr, "Audio volume must be 0..100\n"); return 2;
             }
-            if (music) { music_volume = (unsigned)volume; volume_override = true; }
+            if (spatial) stereo_width = (unsigned)volume;
+            else if (music) { music_volume = (unsigned)volume; volume_override = true; }
             else { effects_volume = (unsigned)volume; effects_override = true; }
         }
         else if (!strcmp(argv[i], "--save-dir") && i+1 < argc) save_path = argv[++i];
@@ -6628,6 +7409,7 @@ int main(int argc, char **argv) {
                  "--game-dir PATH  Original installed game files\n"
                  "--original-dir PATH  Full DOS installation if separate from --game-dir\n"
                  "--menu           Open the original introduction and main menu (default)\n"
+                 "--dialogue-style STYLE  Enhanced dialogue: original, spaced or clear\n"
                  "--skip-intro     Open the main menu immediately\n"
                  "--explore        Start developer exploration without the main menu\n"
                  "--classic        Original-resolution adventure presentation\n"
@@ -6638,6 +7420,7 @@ int main(int argc, char **argv) {
                  "--campaign       Start the original opening with the supplied Quick Start party\n"
                  "--new-party      Create two characters and start a fresh adventure\n"
                  "--intro         Play the original CD introduction. Escape skips, F11 toggles fullscreen\n"
+                 "--spatial-effects N  Enhanced door and creature stereo width, 0 (off) to 100\n"
                  "--sfx-volume N   Sampled sound effect volume from 0 to 100\n"
                  "--mute-sfx       Start with sound effects muted (F6 toggles)\n"
                  "--music-volume N Music volume from 0 to 100\n"
@@ -6704,9 +7487,11 @@ int main(int argc, char **argv) {
     bool integrated = !direct && (!smoke || menu_requested || skip_intro);
     if (vectors) { door_vectors(); return 0; }
     App a = {0}; a.running = true; a.view = initial_view;
+    a.dialogue_style = dialogue_style;
     audio_configure(&a.audio, !no_audio && !self_test && !engine_test && !doors_test && !smoke && !render_path,
                     effects_volume);
     audio_mute_effects(&a.audio, mute_effects);
+    a.audio.stereo_width = stereo_width;
     a.audio.music_volume = music_volume;
     a.audio.music_muted = mute_music;
     a.developer = developer;
@@ -6765,7 +7550,7 @@ int main(int argc, char **argv) {
         if (configured && !opened) strcpy(initial_error, a.game.error);
         if (!configured && opened) {
             strcpy(preferences.paths[SETUP_GAME], a.game.directory);
-            preferences.profile = defaults_read(a.settings_path, a.game.directory, &preferences.audio);
+            preferences.profile = preferences_read(a.settings_path, a.game.directory, &preferences.audio, &preferences.graphics);
         }
         gd_close(&a.game);
         SetupResult setup = setup_run(&preferences, a.settings_path, &a.game, initial_error, use_legacy_profile);
@@ -6796,8 +7581,9 @@ int main(int argc, char **argv) {
     }
     /* Keep standalone captures and legacy smoke checks reproducible. */
     ExperienceProfile profile = configured ? preferences.profile
-        : ((!render_path && !smoke) || settings_path) ? defaults_read(a.settings_path, a.game.directory, &preferences.audio)
+        : ((!render_path && !smoke) || settings_path) ? preferences_read(a.settings_path, a.game.directory, &preferences.audio, &preferences.graphics)
         : PROFILE_ENHANCED;
+    a.graphics = preferences.graphics;
     if (profile_override >= 0) profile = (ExperienceProfile)profile_override;
     if (preferences.audio.present) {
         if (!volume_override) a.audio.music_volume = preferences.audio.music;
@@ -6940,6 +7726,8 @@ int main(int argc, char **argv) {
         else flow.state = APPLICATION_INTRO;
     }
     if (!audio_open(&a.audio)) fprintf(stderr, "Sound unavailable: %s\n", SDL_GetError());
+    if (!integrated && campaign && !smoke && !camera_set && load_slot < 0 && opening_encounter(&a))
+        opening_reply(&a,opening_line(&a.campaign,false));
     double previous = SDL_GetTicksNS()/1e9;
     unsigned frames = 0, menu_frames = 0, quick_frames = 0;
     bool raw_layout = false, window_failed = false;
@@ -7015,6 +7803,7 @@ int main(int argc, char **argv) {
                 a.spellbook_resume_capture = false;
                 a.slots.resume_capture = false;
                 a.enhanced_capture = false;
+                a.mist_resume_capture = false;
                 classic_cancel_items(&a);
                 classic_stop_travel(&a);
                 a.classic_travel.relative = false;
@@ -7083,6 +7872,7 @@ int main(int argc, char **argv) {
                     }
                 }
             }
+            dialogue_capture(&a,window);
             if (a.pending_cinematic || classic_adventure(&a) != before_classic
                 || classic_display(&a) != raw_layout) break;
         }
@@ -7100,6 +7890,7 @@ int main(int argc, char **argv) {
             && (smoke || (SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS));
         step_adventure_frame(&a, window, update_adventure, before_classic, SDL_GetKeyboardState(NULL),
                              SDL_GetTicksNS()/1e9, &previous);
+        if (update_adventure) dialogue_sound(&a);
         if (!audio_pump(&a.audio, &a.game)) {
             fprintf(stderr, "Sound playback stopped: %s\n", SDL_GetError());
             audio_close(&a.audio);
@@ -7119,6 +7910,13 @@ int main(int argc, char **argv) {
             if (!application_layout(renderer, raw_layout)) {
                 fprintf(stderr, "Presentation failed: %s\n", SDL_GetError()); window_failed = true; break;
             }
+        }
+        if (!raw_layout && effect(&a,FX_CRT)) {
+            int w, h;
+            if (SDL_GetRenderOutputSize(renderer,&w,&h)) {
+                a.crt_reduced = w < SCREEN_W || h < SCREEN_H;
+                a.crt_fractional = w*SCREEN_H < h*SCREEN_W ? w%SCREEN_W != 0 : h%SCREEN_H != 0;
+            } else a.crt_reduced = true;
         }
         if (show_title) {
             unsigned entrance = flow.menu_started

@@ -455,22 +455,40 @@ SceneHit scene_pick(const Scene *scene, unsigned area, const SceneCamera *camera
                          camera->width/2+0.5, camera->height/2+0.5);
 }
 
-void scene_draw(const Scene *scene, unsigned area, const SceneCamera *camera,
+void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *camera,
                 uint32_t *pixels, size_t stride, const SceneOccluder *walls,
                 const float *pitched_depth, GameData *game, const GdMap *map, unsigned palette,
-                const uint16_t light[SCENE_LIGHT_MAX+1]) {
+                const uint16_t light[SCENE_LIGHT_MAX+1],
+                SceneWorkspace *workspace, float *surface_depth) {
     unsigned total = object_limit(scene, game, game && palette < game->palette_count ? map : NULL);
     Billboard local[SCENE_MAX_OBJECTS];
     Billboard *sorted = local;
     if (total > SCENE_MAX_OBJECTS) {
-        sorted = malloc((size_t)total * sizeof(*sorted));
-        if (!sorted) { sorted = local; total = scene->object_count; }
+        if (workspace && workspace->capacity < total) {
+            void *larger = realloc(workspace->storage, (size_t)total*sizeof(*sorted));
+            if (larger) {
+                workspace->storage = larger;
+                workspace->capacity = total;
+            }
+        }
+        if (!workspace) sorted = malloc((size_t)total*sizeof(*sorted));
+        else if (workspace->capacity >= total) sorted = workspace->storage;
+        else sorted = NULL;
+        if (!sorted) { sorted = local; total = SCENE_MAX_OBJECTS; }
     }
     unsigned count = 0;
     double dx = cos(camera->yaw), dy = sin(camera->yaw);
     for (unsigned i = 0; i < total; ++i) {
         Billboard bill;
         if (!billboard_for(scene, area, camera, game, map, i, dx, dy, &bill)) continue;
+        if (workspace && workspace->replacement && i>=scene->object_count
+            && i-scene->object_count==workspace->placement && bill.original) {
+            bill.original=workspace->replacement;
+            bill.source_width=bill.original->width;
+            bill.source_height*=3;
+            bill.anchor=bill.original->anchor_x;
+            bill.texel_size/=3;
+        }
         unsigned j = count++;
         while (j && sorted[j-1].depth < bill.depth) { sorted[j] = sorted[j-1]; --j; }
         sorted[j] = bill;
@@ -507,12 +525,30 @@ void scene_draw(const Scene *scene, unsigned area, const SceneCamera *camera,
                        index. Odd columns swap the pair before subtraction. */
                     unsigned pair = ((x*256/camera->width) & 1) ? flipped : shades;
                     uint16_t indices = (uint16_t)((texel & 255)*257-pair);
+                    unsigned face = texel >> 9;
                     texel = game->palettes[palette][(indices >> shift) & 255];
+                    if (face) {
+                        unsigned gain = face==1 ? 320 : 204;
+                        uint32_t lit = 0xff000000u;
+                        for (unsigned b=0;b<=16;b+=8) {
+                            unsigned v = ((texel>>b)&255)*gain/256;
+                            lit |= (v>255?255:v)<<b;
+                        }
+                        texel=lit;
+                    }
                 }
                 pixels[y*stride+x] = texel;
+                if (surface_depth) surface_depth[(size_t)y*camera->width+x] = (float)bill->depth;
             }
         }
     }
-    if (sorted != local) free(sorted);
+    if (!workspace && sorted != local) free(sorted);
+}
+
+void scene_draw(const Scene *scene, unsigned area, const SceneCamera *camera,
+                uint32_t *pixels, size_t stride, const SceneOccluder *walls,
+                const float *pitched_depth, GameData *game, const GdMap *map, unsigned palette,
+                const uint16_t light[SCENE_LIGHT_MAX+1]) {
+    scene_draw_frame(scene,area,camera,pixels,stride,walls,pitched_depth,game,map,palette,light,NULL,NULL);
 }
 

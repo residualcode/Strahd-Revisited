@@ -169,6 +169,9 @@ static void read_adventure(OriginalTables *t, const uint8_t *data) {
             t->xp_thresholds[i][j] = le16(data+0x7d9c+40*i+2*j);
     for (unsigned i = 1; i < COUNT(t->dexterity_armor); ++i)
         t->dexterity_armor[i] = (int8_t)signed8(data[0x6fb0+i-1]);
+    for (unsigned i = 0; i < COUNT(t->load_limits); ++i)
+        for (unsigned j = 0; j < COUNT(t->load_limits[i]); ++j)
+            t->load_limits[i][j] = le16(data+0x7e8c+10*i+2*j);
     for (unsigned i = 0; i < COUNT(t->strength_attack); ++i) {
         t->strength_attack[i] = (int8_t)signed8(data[0x6832+i]);
         t->strength_damage[i] = (int8_t)signed8(data[0x684b+i]);

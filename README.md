@@ -4,12 +4,12 @@
 
 <h1 align="center">Strahd Revisited · MistEngine</h1>
 
-<p align="center"><strong>v0.2.0-alpha · The Complete Adventure</strong></p>
+<p align="center"><strong>v0.2.1-alpha · The Ravenloft Experience</strong></p>
 
 <p align="center">
   <a href="#downloads">Downloads</a> ·
   <a href="#screenshots">Screenshots</a> ·
-  <a href="https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.2.0-alpha">Release notes</a> ·
+  <a href="https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.2.1-alpha">Release notes</a> ·
   <a href="#start-here">First launch</a> ·
   <a href="COMPATIBILITY.md">Compatibility</a> ·
   <a href="LICENSE">MIT license</a>
@@ -23,19 +23,25 @@ MistEngine is an unofficial native C/SDL3 engine for *Ravenloft: Strahd's Posses
 
 ## Downloads
 
-| v0.2.0-alpha prerelease | Download | Verify | After extraction |
+| v0.2.1-alpha prerelease | Download | Verify | After extraction |
 | --- | --- | --- | --- |
-| macOS 27.0+ · Apple Silicon | [ARM64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-macos-arm64.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-macos-arm64.zip.sha256) | Open `MistEngine.app` |
-| Windows · 64-bit | [x64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-windows-x64.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-windows-x64.zip.sha256) | Run `Play.cmd` |
-| Source for both builds | [Source ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-source.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-source.zip.sha256) | [Build from source](native/BUILDING.md) |
+| macOS 27.0+ · Apple Silicon | [ARM64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.1-alpha/MistEngine-v0.2.1-alpha-macos-arm64.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.1-alpha/MistEngine-v0.2.1-alpha-macos-arm64.zip.sha256) | Open `MistEngine.app` |
+| Windows · 64-bit | [x64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.1-alpha/MistEngine-v0.2.1-alpha-windows-x64.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.1-alpha/MistEngine-v0.2.1-alpha-windows-x64.zip.sha256) | Run `Play.cmd` |
+| Source for both builds | [Source ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.1-alpha/MistEngine-v0.2.1-alpha-source.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.1-alpha/MistEngine-v0.2.1-alpha-source.zip.sha256) | [Build from source](native/BUILDING.md) |
 
-**Building this release?** Use the Source ZIP above or [commit `24372a7`](https://github.com/residualcode/Strahd-Revisited/tree/24372a7b8973947a564604269d352a0fd780e0f4).
+**Building from source?** Use the verified Source ZIP or the [matching release tag](https://github.com/residualcode/Strahd-Revisited/tree/v0.2.1-alpha). Download links are for the planned prerelease and will work once it is published.
 
-## What’s new in The Complete Adventure
+## What’s new in The Ravenloft Experience
 
-Travel through the mists beyond Barovia, solve puzzles and change your party as the story unfolds. Classic and Enhanced share the same six native save slots. **Back up older saves before upgrading** and rotate slots as you play.
+The party now sees the pursuit and the crossing into the Woods. Enhanced keeps its HUD through the mist and restores mouse look if it was captured. Listen for nearby creatures and changes in the score as combat approaches. The update also revisits equipment, spells, locks and pressure plates. See the [changelog](CHANGELOG.md) and [release notes](RELEASE-NOTES.md).
 
-Four automated playthroughs reached the credits, covering both final decisions in both profiles. Both native builds passed automated checks. These checks did not cover hands-on playtesting. Other quest sequences and party combinations can still fail, and timing, controls and presentation can differ from DOS. See [compatibility and known issues](COMPATIBILITY.md).
+**This is an alpha.** Both profiles share six native save slots. Back up saves and settings before upgrading and rotate slots as you play. Tested paths cover both final decisions in both profiles. Other routes can still fail. [Compatibility and known issues](COMPATIBILITY.md)
+
+## Optional presentation settings
+
+In Enhanced, press Escape and choose Options → Experimental Graphics. Turn on the master switch, then choose a CRT preset and vignette, local lighting, outdoor fog or volumetric effects. **Voxel models** changes the living opening assassin. **Outdoor sky → Enhanced** adds a day and night panorama. Both are experimental. All effects start off. Switch the master off to keep your selections inactive or use Reset Graphics to clear them. Choose Save Defaults to remember the changes. Classic bypasses these effects.
+
+For one launch, use `--dialogue-style spaced` for more line spacing or `--dialogue-style clear` for larger Enhanced dialogue. The default is `original`. Try `--spatial-effects 65` for experimental directional door and creature sounds in Enhanced. Width ranges from 0 (default, off) to 100. These command-line choices are separate from Save Defaults.
 
 ## Screenshots
 
@@ -43,20 +49,20 @@ Follow the party from Svalich Woods into Barovia and beyond. Select any image to
 
 <table>
   <tr>
-    <td align="center" width="50%"><a href="docs/images/screenshots/classic.png"><img src="docs/images/screenshots/classic.png" alt="Autumn trees under an amber sky above the original movement arrows and two party portraits."></a><br><strong>Svalich Woods · Classic</strong></td>
-    <td align="center" width="50%"><a href="docs/images/screenshots/vestibule.png"><img src="docs/images/screenshots/vestibule.png" alt="Gold designs line a blue stone passage in widescreen, with three portraits in the party bar."></a><br><strong>Beyond the threshold · Enhanced</strong></td>
+    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/classic.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/classic.png" alt="Autumn trees under an amber sky above the original movement arrows and two party portraits."></a><br><strong>Svalich Woods · Classic</strong></td>
+    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/vestibule.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/vestibule.png" alt="Gold designs line a blue stone passage in widescreen, with three portraits in the party bar."></a><br><strong>Beyond the threshold · Enhanced</strong></td>
   </tr>
   <tr>
-    <td align="center" width="50%"><a href="docs/images/screenshots/title.png"><img src="docs/images/screenshots/title.png" alt="Create Characters is highlighted beneath the Ravenloft logo and a moonlit Strahd."></a><br><strong>Title screen</strong></td>
-    <td align="center" width="50%"><a href="docs/images/screenshots/vistani-cards.png"><img src="docs/images/screenshots/vistani-cards.png" alt="A fortune teller deals a second card while a cat watches from the edge of the table."></a><br><strong>The Vistani reading</strong></td>
+    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/title.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/title.png" alt="Create Characters is highlighted beneath the Ravenloft logo and a moonlit Strahd."></a><br><strong>Title screen</strong></td>
+    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/vistani-cards.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/vistani-cards.png" alt="A fortune teller deals a second card while a cat watches from the edge of the table."></a><br><strong>The Vistani reading</strong></td>
   </tr>
   <tr>
-    <td align="center" width="50%"><a href="docs/images/screenshots/dialogue.png"><img src="docs/images/screenshots/dialogue.png" alt="A Vistani traveller points the party north in the illustrated dialogue panel."></a><br><strong>Directions to Barovia</strong></td>
-    <td align="center" width="50%"><a href="docs/images/screenshots/barovia.png"><img src="docs/images/screenshots/barovia.png" alt="A sign hangs by the road between trees and timbered houses, with mountains in the distance."></a><br><strong>Exploring Barovia</strong></td>
+    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/dialogue.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/dialogue.png" alt="A Vistani traveller points the party north in the illustrated dialogue panel."></a><br><strong>Directions to Barovia</strong></td>
+    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/barovia.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/barovia.png" alt="A sign hangs by the road between trees and timbered houses, with mountains in the distance."></a><br><strong>Exploring Barovia</strong></td>
   </tr>
   <tr>
-    <td align="center" width="50%"><a href="docs/images/screenshots/mirror.png"><img src="docs/images/screenshots/mirror.png" alt="A dark oval mirror in a gold frame stands against a stone wall."></a><br><strong>The cracked mirror</strong></td>
-    <td align="center" width="50%"><a href="docs/images/screenshots/crypt.png"><img src="docs/images/screenshots/crypt.png" alt="A red chair and a wooden door stand beyond a row of torches in a stone chamber."></a><br><strong>By torchlight</strong></td>
+    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/mirror.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/mirror.png" alt="A dark oval mirror in a gold frame stands against a stone wall."></a><br><strong>The cracked mirror</strong></td>
+    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/crypt.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/crypt.png" alt="A red chair and a wooden door stand beyond a row of torches in a stone chamber."></a><br><strong>By torchlight</strong></td>
   </tr>
 </table>
 
@@ -81,7 +87,7 @@ Follow the party from Svalich Woods into Barovia and beyond. Select any image to
 
 Use W/S to move, A/D to strafe, arrows to move or turn, Tab to toggle mouse capture, E for a nearby door, F to pick up items and I for inventory. Use Z/X for hand attacks, F1 for help and F8 to switch profiles. F5 and F9 open save and load slots. Inside a panel, Escape backs out one level. Return to Title is available when you entered through the title screen.
 
-In **Settings** at the title or **Options** during pause, adjust levels with Left/Right or the minus and plus buttons. F6 toggles effects and F7 toggles music. Changes apply immediately. **Save Defaults** remembers both levels, mutes and the current experience. Restore Defaults selects Enhanced, both sounds on and both levels at 100 for this session. Use setup to persist a different installation or music backend. Command-line overrides take precedence on launch.
+In **Settings** at the title or **Options** during pause, adjust levels with Left/Right or the minus and plus buttons. F6 toggles effects and F7 toggles music. Changes apply immediately. **Save Defaults** remembers both levels, mutes, graphics and the current experience. Restore Defaults selects Enhanced, both sounds on and both levels at 100 and experimental graphics off for this session. Use setup to persist a different installation or music backend. Command-line overrides take precedence on launch.
 
 AdLib is built in. Optional MT-32 or CM-32L playback requires your own matching control and PCM ROMs and a compatible Munt library. If setup cannot validate them, choose AdLib. A missing Roland backend at runtime falls back to AdLib. Sound Canvas is unsupported.
 

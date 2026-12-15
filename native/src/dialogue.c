@@ -50,8 +50,19 @@ static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign 
             if (!operand(dialogue, &at, &arg) || arg != 0) return false;
             break;
         case 2: /* Speech, followed by a fallback text selector and offset. */
-            if (!operand(dialogue, &at, &arg) || !operand(dialogue, &at, &target) || target != 33
-                || !operand(dialogue, &at, &arg)) return false;
+            if (!operand(dialogue, &at, &arg)) return false;
+            if (arg != 0xffff && dialogue->voice_count < DIALOGUE_EFFECTS) {
+                unsigned base = game->speech_base+dialogue->voice_base;
+                dialogue->voices[dialogue->voice_count++] = base+arg;
+                /* C+147f3 appends two specific follow-up lines. */
+                if (dialogue->voice_count < DIALOGUE_EFFECTS) {
+                    if (dialogue->conversation == 9 && arg == 2)
+                        dialogue->voices[dialogue->voice_count++] = base+10;
+                    if (dialogue->conversation == 23 && arg == 0)
+                        dialogue->voices[dialogue->voice_count++] = base+2;
+                }
+            }
+            if (!operand(dialogue, &at, &target) || target != 33 || !operand(dialogue, &at, &arg)) return false;
             dialogue->text_id = dialogue->text_base + arg;
             /* A single response can have several consecutive speakers. */
             if (spoken) dialogue->text[spoken++] = '\n';
@@ -229,10 +240,15 @@ static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign 
             if (!operand(dialogue,&at,&arg)) return false;
             if (dialogue->conversation == 9 && arg == 10) dialogue->chapel_key_given = true;
             break;
+        case 29: /* C+15d7a. Zero means no music command in this conversation. */
+            if (!operand(dialogue,&at,&arg)) return false;
+            if (dialogue->conversation != 26) dialogue->score = arg+1;
+            break;
+        case 39:
+            if (!operand(dialogue,&at,&dialogue->voice_base)) return false;
+            break;
         case 31:
-        case 29: /* Music selection. */
         case 32: /* Presentation flag toggle. */
-        case 39: /* Voice base. */
             if (!operand(dialogue, &at, &arg)) return false;
             break;
         default:
@@ -251,6 +267,8 @@ static bool run(Dialogue *dialogue, GameData *game, unsigned at, Campaign *trans
 static bool run_branch(Dialogue *dialogue, GameData *game, unsigned at, bool commit, bool leaving) {
     Dialogue next = *dialogue;
     next.page = 0;
+    ++next.line;
+    next.voice_count = 0;
     next.drop_count = 0;
     next.recruitment_blocked = false;
     next.recruit = 0;
