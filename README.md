@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="#downloads">Downloads</a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.2.0-alpha">Release notes</a> ·
   <a href="#start-here">First launch</a> ·
   <a href="COMPATIBILITY.md">Compatibility</a> ·
@@ -28,13 +29,38 @@ MistEngine is an unofficial native C/SDL3 engine for *Ravenloft: Strahd's Posses
 | Windows · 64-bit | [x64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-windows-x64.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-windows-x64.zip.sha256) | Run `Play.cmd` |
 | Source for both builds | [Source ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-source.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.0-alpha/MistEngine-v0.2.0-alpha-source.zip.sha256) | [Build from source](native/BUILDING.md) |
 
-**Building this release?** Use the Source ZIP above or [commit `24372a7`](https://github.com/residualcode/Strahd-Revisited/tree/24372a7b8973947a564604269d352a0fd780e0f4). GitHub’s automatic “Source code” archives for this tag contain the previous version.
+**Building this release?** Use the Source ZIP above or [commit `24372a7`](https://github.com/residualcode/Strahd-Revisited/tree/24372a7b8973947a564604269d352a0fd780e0f4).
 
 ## What’s new in The Complete Adventure
 
 Travel through the mists beyond Barovia, solve puzzles and change your party as the story unfolds. Classic and Enhanced share the same six native save slots. **Back up older saves before upgrading** and rotate slots as you play.
 
 Four automated playthroughs reached the credits, covering both final decisions in both profiles. Both native builds passed automated checks. These checks did not cover hands-on playtesting. Other quest sequences and party combinations can still fail, and timing, controls and presentation can differ from DOS. See [compatibility and known issues](COMPATIBILITY.md).
+
+## Screenshots
+
+Follow the party from Svalich Woods into Barovia and beyond. Select any image to open the full 1920 × 1200 capture.
+
+<table>
+  <tr>
+    <td align="center" width="50%"><a href="docs/images/screenshots/classic.png"><img src="docs/images/screenshots/classic.png" alt="Autumn trees under an amber sky above the original movement arrows and two party portraits."></a><br><strong>Svalich Woods · Classic</strong></td>
+    <td align="center" width="50%"><a href="docs/images/screenshots/vestibule.png"><img src="docs/images/screenshots/vestibule.png" alt="Gold designs line a blue stone passage in widescreen, with three portraits in the party bar."></a><br><strong>Beyond the threshold · Enhanced</strong></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><a href="docs/images/screenshots/title.png"><img src="docs/images/screenshots/title.png" alt="Create Characters is highlighted beneath the Ravenloft logo and a moonlit Strahd."></a><br><strong>Title screen</strong></td>
+    <td align="center" width="50%"><a href="docs/images/screenshots/vistani-cards.png"><img src="docs/images/screenshots/vistani-cards.png" alt="A fortune teller deals a second card while a cat watches from the edge of the table."></a><br><strong>The Vistani reading</strong></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><a href="docs/images/screenshots/dialogue.png"><img src="docs/images/screenshots/dialogue.png" alt="A Vistani traveller points the party north in the illustrated dialogue panel."></a><br><strong>Directions to Barovia</strong></td>
+    <td align="center" width="50%"><a href="docs/images/screenshots/barovia.png"><img src="docs/images/screenshots/barovia.png" alt="A sign hangs by the road between trees and timbered houses, with mountains in the distance."></a><br><strong>Exploring Barovia</strong></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><a href="docs/images/screenshots/mirror.png"><img src="docs/images/screenshots/mirror.png" alt="A dark oval mirror in a gold frame stands against a stone wall."></a><br><strong>The cracked mirror</strong></td>
+    <td align="center" width="50%"><a href="docs/images/screenshots/crypt.png"><img src="docs/images/screenshots/crypt.png" alt="A red chair and a wooden door stand beyond a row of torches in a stone chamber."></a><br><strong>By torchlight</strong></td>
+  </tr>
+</table>
+
+*Captured in MistEngine v0.2.0-alpha with a separately installed copy of Ravenloft: Strahd’s Possession. The original game artwork belongs to its respective owners.*
 
 ## Start here
 
