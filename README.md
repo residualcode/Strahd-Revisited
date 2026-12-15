@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="#downloads">Downloads</a> ·
+  <a href="#highlights">What’s new</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.2.1-alpha">Release notes</a> ·
   <a href="#start-here">First launch</a> ·
@@ -17,7 +18,13 @@
 
 ---
 
-MistEngine is an unofficial native C/SDL3 engine for *Ravenloft: Strahd's Possession* (1994). Create two heroes, recruit companions and follow the campaign through the final confrontation with Strahd and the ending credits. Choose **Classic** for the original-style interface or **Enhanced** for widescreen play and mouselook.
+<p align="center"><em>Barovia, 1994–2026. Still no decent road out of the place.</em></p>
+
+All I wanted was to make the scrolling in *Ravenloft: Strahd’s Possession* a bit less painful. Thirty-two years after the game came out, here I am adjusting the volume of a worg.
+
+Anyway, **The Ravenloft Experience** is out. Turn the music down a little, leave the effects up and take a walk through Svalich Woods. You’ll hear why.
+
+MistEngine is an unofficial native C/SDL3 engine for the 1994 game. Roll two unfortunate souls, pick up a few more along the way and pay Count Strahd a visit. **Classic** keeps the original-style 4:3 interface. **Enhanced** gives you widescreen and mouselook. Press **F8** to change your mind mid-adventure.
 
 > **Bring your own game files.** You need a [supported DOS installation and original CD resources](native/BUILDING.md#original-game-files). No original game files or Roland ROMs are included. MistEngine reads the data directly without running the DOS program.
 
@@ -29,44 +36,56 @@ MistEngine is an unofficial native C/SDL3 engine for *Ravenloft: Strahd's Posses
 | Windows · 64-bit | [x64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.1-alpha/MistEngine-v0.2.1-alpha-windows-x64.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.1-alpha/MistEngine-v0.2.1-alpha-windows-x64.zip.sha256) | Run `Play.cmd` |
 | Source for both builds | [Source ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.1-alpha/MistEngine-v0.2.1-alpha-source.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.2.1-alpha/MistEngine-v0.2.1-alpha-source.zip.sha256) | [Build from source](native/BUILDING.md) |
 
-**Building from source?** Use the verified Source ZIP or the [matching release tag](https://github.com/residualcode/Strahd-Revisited/tree/v0.2.1-alpha). Download links are for the planned prerelease and will work once it is published.
+**Building from source?** Use the verified Source ZIP or the [matching release tag](https://github.com/residualcode/Strahd-Revisited/tree/v0.2.1-alpha).
 
-## What’s new in The Ravenloft Experience
+## Highlights
 
-The party now sees the pursuit and the crossing into the Woods. Enhanced keeps its HUD through the mist and restores mouse look if it was captured. Listen for nearby creatures and changes in the score as combat approaches. The update also revisits equipment, spells, locks and pressure plates. See the [changelog](CHANGELOG.md) and [release notes](RELEASE-NOTES.md).
+### I. A perfectly ordinary walk in the woods
 
-**This is an alpha.** Both profiles share six native save slots. Back up saves and settings before upgrading and rotate slots as you play. Tested paths cover both final decisions in both profiles. Other routes can still fail. [Compatibility and known issues](COMPATIBILITY.md)
+The opening pursuit is back, portraits and all. Follow the assassin into the mist and watch what happens to the scenery. Enhanced keeps the party panel visible during the crossing and restores mouselook after the conversation if you had it on.
+
+### II. What was that?
+
+More conversations now use the voices from the original CD. You can hear creatures nearby, the music changes as a fight approaches and the two endings have their own cues. For those of us who can remember every line of dialogue but can no longer read it, try `--dialogue-style clear` in Enhanced.
+
+### III. How many swords does one man need?
+
+The rules for carrying too much have changed, melee bonuses have had another pass and Improved Identify now goes through the caster’s belongings. Keys, switches, pressure plates and stairs work in more of the side areas. A little feedback when you try a lock goes a long way in a game with this many doors.
+
+### IV. Heresy, entirely optional
+
+Yes, there’s a voxel assassin. One assassin. There’s also a changing sky, mist, local lighting and a choice of CRT presets. Prefer the old sprite and sky? Do absolutely nothing. The experiments are off by default.
+
+[Full changelog](CHANGELOG.md) · [Release notes](RELEASE-NOTES.md) · [Compatibility and known issues](COMPATIBILITY.md)
+
+**Can I finish it?** Automated runs with newly created parties reach the credits through both final decisions in Classic and Enhanced. Other routes can still break. Combat, spells and sound have gaps, and timings differ from DOS. Back up saves and settings before upgrading. Both profiles share six native save slots. Use more than one.
 
 ## Optional presentation settings
 
-In Enhanced, press Escape and choose Options → Experimental Graphics. Turn on the master switch, then choose a CRT preset and vignette, local lighting, outdoor fog or volumetric effects. **Voxel models** changes the living opening assassin. **Outdoor sky → Enhanced** adds a day and night panorama. Both are experimental. All effects start off. Switch the master off to keep your selections inactive or use Reset Graphics to clear them. Choose Save Defaults to remember the changes. Classic bypasses these effects.
+In Enhanced, press Escape and choose Options → Experimental Graphics. Turn on the master switch, then choose a CRT preset and vignette, local lighting, outdoor fog or volumetric effects. Choose **Voxel models** for the opening assassin. **Outdoor sky → Enhanced** adds a day and night panorama. Both are experimental. All effects start off. Switch the master off to keep your selections inactive or use Reset Graphics to clear them. Choose Save Defaults to remember the changes. Classic bypasses these effects.
 
 For one launch, use `--dialogue-style spaced` for more line spacing or `--dialogue-style clear` for larger Enhanced dialogue. The default is `original`. Try `--spatial-effects 65` for experimental directional door and creature sounds in Enhanced. Width ranges from 0 (default, off) to 100. These command-line choices are separate from Save Defaults.
 
 ## Screenshots
 
-Follow the party from Svalich Woods into Barovia and beyond. Select any image to open the full 1920 × 1200 capture.
+Six frames from the v0.2.1-alpha Enhanced campaign and graphics tests. Click any image for the full 960 × 600 capture. Some show optional graphics or larger dialogue text.
 
 <table>
   <tr>
-    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/classic.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/classic.png" alt="Autumn trees under an amber sky above the original movement arrows and two party portraits."></a><br><strong>Svalich Woods · Classic</strong></td>
-    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/vestibule.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/vestibule.png" alt="Gold designs line a blue stone passage in widescreen, with three portraits in the party bar."></a><br><strong>Beyond the threshold · Enhanced</strong></td>
+    <td align="center" width="50%"><a href="docs/images/screenshots/assassin.png"><img src="docs/images/screenshots/assassin.png" alt="The assassin stands with his blade drawn between orange trees."></a><br><strong>One voxel assassin</strong></td>
+    <td align="center" width="50%"><a href="docs/images/screenshots/svalich.png"><img src="docs/images/screenshots/svalich.png" alt="Mist hangs over a stand of trees in Svalich Woods."></a><br><strong>On the other side of the mist</strong></td>
   </tr>
   <tr>
-    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/title.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/title.png" alt="Create Characters is highlighted beneath the Ravenloft logo and a moonlit Strahd."></a><br><strong>Title screen</strong></td>
-    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/vistani-cards.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/vistani-cards.png" alt="A fortune teller deals a second card while a cat watches from the edge of the table."></a><br><strong>The Vistani reading</strong></td>
+    <td align="center" width="50%"><a href="docs/images/screenshots/moonrise.png"><img src="docs/images/screenshots/moonrise.png" alt="A moon hangs over a dark mountain ridge and low clouds."></a><br><strong>The experimental night sky</strong></td>
+    <td align="center" width="50%"><a href="docs/images/screenshots/worg.png"><img src="docs/images/screenshots/worg.png" alt="A worg charges the party on a foggy road."></a><br><strong>There goes the quiet evening</strong></td>
   </tr>
   <tr>
-    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/dialogue.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/dialogue.png" alt="A Vistani traveller points the party north in the illustrated dialogue panel."></a><br><strong>Directions to Barovia</strong></td>
-    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/barovia.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/barovia.png" alt="A sign hangs by the road between trees and timbered houses, with mountains in the distance."></a><br><strong>Exploring Barovia</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/mirror.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/mirror.png" alt="A dark oval mirror in a gold frame stands against a stone wall."></a><br><strong>The cracked mirror</strong></td>
-    <td align="center" width="50%"><a href="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/crypt.png"><img src="https://raw.githubusercontent.com/residualcode/Strahd-Revisited/68b2545a0b71f7a01e371d3addf48a471c5a7817/docs/images/screenshots/crypt.png" alt="A red chair and a wooden door stand beyond a row of torches in a stone chamber."></a><br><strong>By torchlight</strong></td>
+    <td align="center" width="50%"><a href="docs/images/screenshots/brigand.png"><img src="docs/images/screenshots/brigand.png" alt="A wounded brigand raises a hand and offers information in exchange for his life."></a><br><strong>Terms of surrender · larger dialogue text</strong></td>
+    <td align="center" width="50%"><a href="docs/images/screenshots/underground.png"><img src="docs/images/screenshots/underground.png" alt="A robed figure stands in a low chamber lit by torches."></a><br><strong>Below Barovia</strong></td>
   </tr>
 </table>
 
-*Captured in MistEngine v0.2.0-alpha with a separately installed copy of Ravenloft: Strahd’s Possession. The original game artwork belongs to its respective owners.*
+*Captured with separately installed game data. Original artwork belongs to its respective owners.*
 
 ## Start here
 
