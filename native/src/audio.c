@@ -75,10 +75,22 @@ bool audio_decode(const uint8_t *entry, size_t size, AudioSample *sample) {
     return false;
 }
 
+/* Menzoberranzan RES6 and RES10 share unsigned mono EH4 samples.
+   The 11025 Hz rate follows the research previews. */
+static bool men_sample(const uint8_t *entry,size_t size,AudioSample *sample) {
+    const uint8_t *pcm;
+    size_t n;
+    if (!entry_payload(entry,size,4,MAX_SAMPLE_BYTES,&pcm,&n) || !n) return false;
+    *sample=(AudioSample){.spans={{pcm,n}},.count=1,.rate=11025,.frames=n};
+    return true;
+}
+
 bool audio_sample(const GameData *game, unsigned id, AudioSample *sample) {
     const uint8_t *entry;
     size_t size;
-    return gd_entry(&game->resources[6], id, &entry, &size) && audio_decode(entry, size, sample);
+    if (!gd_entry(&game->resources[6], id, &entry, &size)) return false;
+    if (game->game_id==GD_MENZOBERRANZAN) return men_sample(entry,size,sample);
+    return audio_decode(entry, size, sample);
 }
 
 bool audio_music_sequences(const GameData *game, unsigned id, unsigned *sequences) {
@@ -130,6 +142,7 @@ static bool music_playing(const Audio *audio) {
 }
 
 static void discard_queue(Audio *audio) {
+    audio->queue_extra = audio->stable_samples = 0;
     if (audio->stream) SDL_ClearAudioStream(audio->stream);
     audio->needs_flush = false;
 }
@@ -288,7 +301,9 @@ void audio_proximity(Audio *audio, const GameData *game, unsigned distance) {
     else if (previous != 2) audio_controls(audio,100,100);
 }
 
-static bool speech_entry(Audio *audio, GdMedia *media, unsigned id) {
+static bool play_clip(Audio *audio,const uint8_t *entry,size_t size,bool raw);
+
+static bool speech_entry(Audio *audio, GdMedia *media, unsigned id,bool raw) {
     uint8_t field[4];
     if (!gd_read_media(media, 0, field, sizeof(field))) return false;
     unsigned count = le32(field);
@@ -303,7 +318,7 @@ static bool speech_entry(Audio *audio, GdMedia *media, unsigned id) {
     uint8_t *bytes = malloc(end-start);
     if (!bytes) return false;
     if (!gd_read_media(media, start, bytes, end-start)
-        || !audio_play_clip(audio, bytes, end-start)) {
+        || !play_clip(audio,bytes,end-start,raw)) {
         free(bytes);
         return false;
     }
@@ -316,16 +331,20 @@ static bool speech_entry(Audio *audio, GdMedia *media, unsigned id) {
 bool audio_speech(Audio *audio, const GameData *game, unsigned id) {
     if (!audio->enabled || audio->effects_muted || !audio->effects_volume) return false;
     GdMedia media = {0};
-    bool played = gd_open_media(game,"RES10",&media) && speech_entry(audio,&media,id);
+    bool played = gd_open_media(game,"RES10",&media) && speech_entry(audio,&media,id,game->game_id==GD_MENZOBERRANZAN);
     gd_close_media(&media);
     record(audio,played ? SOUND_CLIP : SOUND_INVALID,0,(AudioRequest){.source="RES10",.id=id,.volume=255});
     return played;
 }
 
 bool audio_play_clip(Audio *audio, const uint8_t *entry, size_t size) {
+    return play_clip(audio,entry,size,false);
+}
+
+static bool play_clip(Audio *audio,const uint8_t *entry,size_t size,bool raw) {
     bool continuation = audio->speech && audio->span >= audio->voice.count;
     if (!audio->enabled || audio->effects_muted || !audio->effects_volume
-        || !audio_decode(entry, size, &audio->voice)) return false;
+        || !(raw?men_sample(entry,size,&audio->voice):audio_decode(entry,size,&audio->voice))) return false;
     if (!continuation && !music_playing(audio)) discard_queue(audio);
     free(audio->speech);
     audio->speech = NULL;
@@ -494,12 +513,31 @@ bool audio_pump(Audio *audio, const GameData *game) {
     int16_t pcm[2*AUDIO_CHUNK];
     bool stereo = audio->stereo_width != 0;
     int stride = (stereo ? 2 : 1)*(int)sizeof(*pcm);
-    while (bytes <= (AUDIO_QUEUE-AUDIO_CHUNK)*stride) {
+    /* Device conversion can leave a few source samples after a stall.
+       Add headroom only when a running score nearly drained. A first fill
+       or deliberate clear is not evidence that the game missed a pump. */
+    if (!audio->needs_flush || !music_playing(audio)) {
+        audio->queue_extra = audio->stable_samples = 0;
+    } else if (bytes < AUDIO_CHUNK*stride) {
+        audio->queue_extra = AUDIO_QUEUE-AUDIO_NORMAL_QUEUE;
+        audio->stable_samples = 0;
+    } else if (audio->queue_extra && bytes < (int)(audio->queue_extra+AUDIO_CHUNK)*stride) {
+        audio->stable_samples = 0;
+    }
+    int target = AUDIO_NORMAL_QUEUE+(int)audio->queue_extra;
+    while (bytes <= (target-AUDIO_CHUNK)*stride) {
         size_t frames = render_channels(audio,pcm,AUDIO_CHUNK,stereo);
         int count = (int)frames*stride;
         if (count && !SDL_PutAudioStreamData(audio->stream, pcm, count)) return false;
         if (count) audio->needs_flush = true;
         bytes += count;
+        /* Count mixed samples, independent of frame rate. Let queued data
+           play out naturally when reducing latency after a stable second. */
+        if (audio->queue_extra && (audio->stable_samples += (unsigned)frames) >= AUDIO_RATE) {
+            audio->queue_extra -= AUDIO_CHUNK;
+            audio->stable_samples = 0;
+            target -= AUDIO_CHUNK;
+        }
         if (frames < AUDIO_CHUNK) {
             audio->voice = (AudioSample){0};
             if (!audio->needs_flush) break;

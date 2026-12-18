@@ -1,5 +1,5 @@
 /* Area 0 controls. Dispatch the installed five-byte action rows. Group 6
-   requests a shot and is outside this set of verified door controls. */
+   uses the shared trap dispatcher in interact_wall_switch. */
 static bool tower_door_control(App *a, const GdCellEvent *trigger, const uint8_t *actions, unsigned count) {
     unsigned group = trigger->raw[2];
     bool plate = trigger->raw[0] == 3;

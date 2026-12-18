@@ -125,6 +125,20 @@ static uint8_t *read_original(const char *directory, const OriginalInput *input,
     return NULL;
 }
 
+uint8_t *original_stone_adventure(const char *directory, char *error, size_t size) {
+    static const OriginalInput adventure = {
+        "CODE.2", 820497, "00e225ec8f141a8fdb72ff0547fe93b2ea3aabdb4ec3b59d9261a5268de9203e"
+    };
+    return read_original(directory, &adventure, error, size);
+}
+
+uint8_t *original_stone_creator(const char *directory, char *error, size_t size) {
+    static const OriginalInput creator = {
+        "CODE.1", 313819, "004d042a70c620187ebbf3686d63bdbf7e8d2ffc35e1f20ffbac2f7d6126224a"
+    };
+    return read_original(directory, &creator, error, size);
+}
+
 static uint16_t le16(const uint8_t *p) { return p[0] | (uint16_t)p[1] << 8; }
 static uint32_t le32(const uint8_t *p) { return le16(p) | (uint32_t)le16(p+2) << 16; }
 static int signed8(unsigned v) { return v < 128 ? (int)v : (int)v - 256; }
@@ -182,6 +196,12 @@ static void read_adventure(OriginalTables *t, const uint8_t *data) {
         for (unsigned j = 0; j < COUNT(save_class); ++j)
             for (unsigned k = 0; k < COUNT(t->saving_targets[i][j]); ++k)
                 t->saving_targets[i][j][k] = (uint8_t)le32(data+save_base[i]+92*save_class[j]+4+4*k);
+    for (unsigned i=0;i<COUNT(t->turning);++i) t->turning[i]=(int8_t)signed8(data[0x67b2+i]);
+    for (unsigned i=0;i<COUNT(t->drain_constitution);++i)
+        t->drain_constitution[i]=(int8_t)signed8(data[0x67fa+i]);
+    memcpy(t->drain_dice,data+0x6821,sizeof(t->drain_dice));
+    memcpy(t->known_limit,data+0x6153,sizeof(t->known_limit));
+    memcpy(t->missile_dice,data+0x66c8,sizeof(t->missile_dice));
     memcpy(t->mage_slots, data+0x6210, sizeof(t->mage_slots));
     memcpy(t->priest_slots, data+0x62b0, sizeof(t->priest_slots));
     memcpy(t->wisdom_bonus, data+0x6160+13*8, sizeof(t->wisdom_bonus));
@@ -198,6 +218,15 @@ static OriginalRegion read_region(const uint8_t *row) {
 }
 
 static void read_presentation(OriginalTables *t, const uint8_t *data, const uint8_t *code) {
+    /* C+11630 uses six pairs of last/first scroll IDs at C+eeb0. */
+    for (unsigned tier=0;tier<6;++tier) {
+        const uint8_t *range=code+0xeeb0+tier*8;
+        unsigned last=le32(range), first=le32(range+4);
+        for (unsigned id=first;id>=167 && id<=201 && id<=last;++id)
+            t->scroll_spell[id-167]=(uint8_t)(tier*10+id-first);
+    }
+    for (unsigned i=0;i<COUNT(t->missile_launch);++i)
+        t->missile_launch[i]=(uint8_t)le32(code+0x86a0+4*i);
     /* C+0x1ea38 draws the frame details over the world in raw VGA coordinates. */
     for (unsigned i = 0; i < COUNT(t->hud_trim); ++i)
         t->hud_trim[i] = (OriginalPosition){signed32(data+0xbf8c+4*i), signed32(data+0xbf5c+4*i)};

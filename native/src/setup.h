@@ -12,10 +12,13 @@ typedef struct {
 } AudioDefaults;
 
 /* Stored in this order as one optional, bounded preference record. */
-enum { FX_MASTER, FX_CRT, FX_VIGNETTE, FX_LIGHT, FX_FOG, FX_VOLUME, FX_MODELS, FX_SKY, FX_COUNT };
+enum { FX_MASTER, FX_CRT, FX_VIGNETTE, FX_LIGHT, FX_FOG, FX_VOLUME, FX_MODELS, FX_SKY, FX_RENDERER, FX_COUNT };
 typedef struct { unsigned char value[FX_COUNT]; } GraphicsSettings;
 static inline unsigned graphics_max(unsigned index) {
-    static const unsigned char limit[FX_COUNT] = {1, 3, 3, 2, 2, 2, 1, 1};
+#ifndef MIST_METAL
+    if (index == FX_RENDERER) return 1;
+#endif
+    static const unsigned char limit[FX_COUNT] = {1, 3, 3, 2, 2, 2, 1, 1, 2};
     return index < FX_COUNT ? limit[index] : 0;
 }
 
@@ -41,6 +44,15 @@ bool setup_validate_game(GameData *game);
 
 /* On acceptance, transfers validated game data and preferences to the caller. */
 typedef enum { SETUP_ACCEPT, SETUP_CANCEL, SETUP_ERROR } SetupResult;
+typedef struct {
+    GdGameId selected;
+    SetupPreferences prefs[3];
+    char settings[3][SAVE_PATH_SIZE], saves[3][SAVE_PATH_SIZE];
+    bool create_party;
+    bool (*validate)(GdGameId id, const char *path, bool create_party);
+} GameSetup;
+
+SetupResult setup_games(GameSetup *games);
 SetupResult setup_run(SetupPreferences *preferences, const char *settings, GameData *game,
                       const char *initial_error, bool use_legacy_profile);
 

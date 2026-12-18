@@ -17,6 +17,7 @@ typedef struct {
     int anchor_x; /* Horizontal origin relative to the stored left column. */
     bool loaded;
     bool has_pixels;
+    unsigned rows;
 } GdSprite;
 typedef struct {
     uint32_t record_offset; /* Stable byte offset relative to this original level entry. */
@@ -56,8 +57,10 @@ typedef struct {
     unsigned width, height;
     uint16_t *cells;
     uint16_t materials[4][64];
+    uint16_t *stone_faces; /* Optional per-sector Stone Prophet wall panels. */
     int floor_slot, ceiling_slot;
     unsigned sky_type, sky_color, floor_color, upper_height, music_track;
+    int16_t rest_types[3]; /* D+258aa, in search order. */
     int16_t *plane_overrides; /* Positive floor slot + 1, negative ceiling slot + 1. */
     GdDoor *doors;
     unsigned door_count;
@@ -67,12 +70,16 @@ typedef struct {
     GdPlacement *placements;
     unsigned placement_count;
 } GdMap;
+typedef enum { GD_STRAHD, GD_STONE, GD_MENZOBERRANZAN } GdGameId;
 typedef struct {
     char directory[4096], error[256];
     OriginalTables original;
-    GdArchive resources[9], levels, npc_definitions, object_definitions;
+    GdGameId game_id;
+    const char *disc_name; /* NULL retains Strahd disc discovery. */
+    GdArchive resources[11], levels, npc_definitions, object_definitions;
     GdArchive dialogue_archive, text_archive;
-    uint32_t palettes[32][256];
+    unsigned stone_banks[11];
+    uint32_t palettes[96][256];
     unsigned palette_count, image_count;
     unsigned interface_base, equipment_art_base, portrait_base;
     GdImageRef *images;
@@ -90,6 +97,13 @@ typedef struct {
     bool dialogue_base_available;
 } GameData;
 
+bool gd_open_stone(GameData *game, const char *directory);
+bool gd_load_placements(GameData *game, GdMap *map, const uint8_t *entry,
+                        const size_t section_offsets[7], const unsigned count_offsets[3]);
+bool gd_open_resources(GameData *game, GdGameId id, const char *directory, const char *disc,
+                       unsigned archives, unsigned palettes, unsigned npc_stride);
+bool gd_unpack(GameData *game, const uint8_t *source, size_t length, uint8_t *output, size_t expected);
+bool gd_sprite_columns(const uint8_t *data, size_t size, GdSprite *result, unsigned rows);
 bool gd_open(GameData *game, const char *directory);
 bool gd_open_with_original(GameData *game, const char *directory, const char *original_directory);
 FILE *gd_open_file(const char *path);
@@ -98,6 +112,7 @@ bool gd_entry(const GdArchive *archive, unsigned index, const uint8_t **bytes, s
 bool gd_dialogue_script(GameData *game, unsigned conversation, const uint8_t **bytes, size_t *size);
 bool gd_text(GameData *game, unsigned id, char *text, size_t capacity);
 bool gd_decode_image(GameData *game, unsigned image, uint8_t **pixels, unsigned *width, unsigned *height);
+bool gd_stone_handout(GameData *game, unsigned index, uint8_t **out);
 bool gd_dialogue_image(GameData *game, unsigned offset, unsigned width, unsigned height, uint8_t **out);
 bool gd_decode_font(GameData *game, unsigned id, uint8_t **pixels, uint8_t widths[128],
                     unsigned *width, unsigned *height, uint8_t *transparent);
@@ -110,6 +125,7 @@ bool gd_placement_sprite(const GameData *game, const GdPlacement *placement,
                          unsigned *definition, unsigned *resource);
 unsigned gd_npc_light_offset(const GameData *game, unsigned definition);
 void gd_project_scenery(const GameData *game, GdMap *map, uint64_t ticks);
+bool gd_stone_panel(GameData *game, unsigned resource, GdSprite *panel);
 const GdSprite *gd_sprite(GameData *game, unsigned resource);
 bool gd_load_map(GameData *game, unsigned index, GdMap *map);
 int gd_door_index(const GdMap *map, int x, int y);

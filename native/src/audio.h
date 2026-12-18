@@ -7,7 +7,7 @@ struct SDL_AudioStream;
 struct FmMusic;
 struct RolandMusic;
 
-enum { AUDIO_RATE = 22050, AUDIO_SPANS = 8, AUDIO_CHUNK = 256, AUDIO_QUEUE = 4*AUDIO_CHUNK };
+enum { AUDIO_RATE = 22050, AUDIO_SPANS = 8, AUDIO_CHUNK = 256, AUDIO_NORMAL_QUEUE = 4*AUDIO_CHUNK, AUDIO_QUEUE = 8*AUDIO_CHUNK };
 enum { AUDIO_MUSIC_FADE = AUDIO_RATE*5/2 };
 enum { AUDIO_NO_TRACK = UINT16_MAX };
 typedef enum { MUSIC_ADLIB, MUSIC_MT32, MUSIC_CM32L } MusicBackend;
@@ -65,6 +65,7 @@ typedef struct {
     uint8_t *speech; /* The compressed media entry backing the current speech spans. */
     uint64_t position; /* Source position in units of 1/AUDIO_RATE of a source frame. */
     unsigned span, voice_volume, follow;
+    unsigned queue_extra, stable_samples; /* Temporary headroom after a late music pump. */
     unsigned stereo_width; /* Configure 0..100 before opening the device. */
     bool enhanced;
     int voice_pan;

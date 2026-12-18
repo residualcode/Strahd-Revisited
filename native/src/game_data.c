@@ -39,6 +39,19 @@ FILE *gd_open_file(const char *path) {
 }
 
 static bool read_file(GameData *game, const char *name, GdArchive *result) {
+    if (game->game_id == GD_STONE) {
+        GdMedia media = {0};
+        if (!gd_open_media(game, name, &media)) {
+            snprintf(game->error, sizeof(game->error), "Missing Stone Prophet data: %.150s", name);
+            return false;
+        }
+        uint8_t *data = malloc(media.size);
+        bool ok = data && gd_read_media(&media, 0, data, media.size);
+        if (ok) *result = (GdArchive){data, media.size, 0};
+        else free(data);
+        gd_close_media(&media);
+        return ok || fail(game,"Cannot read Stone Prophet data");
+    }
     char path[8192];
     if (snprintf(path, sizeof(path), "%s/%s", game->directory, name) >= (int)sizeof(path))
         return fail(game, "Game data path is too long");
@@ -120,7 +133,10 @@ static bool cd_root_extent(FILE *file, const char *member, size_t image_size, Gd
         if (root[0] < 34 || le16(descriptor + 128) != CD_SECTOR || !length || length > MAX_FILE
             || offset > image_size || length > image_size-offset)
             return false;
-        size_t name_length = strlen(member);
+        bool subdir = false;
+    scan_directory:;
+        const char *slash = strchr(member, '/');
+        size_t name_length = slash ? (size_t)(slash-member) : strlen(member);
         uint8_t directory[CD_SECTOR];
         for (size_t block = 0; block < length; block += CD_SECTOR) {
             size_t remaining = length - block;
@@ -132,12 +148,20 @@ static bool cd_root_extent(FILE *file, const char *member, size_t image_size, Gd
                 if (span < 34 || span > count - at || entry[32] > span - 33) return false;
                 unsigned size = entry[32];
                 const uint8_t *name = entry + 33;
-                if (!(entry[25] & 0x82) && size >= name_length && !memcmp(member, name, name_length)
+                if (!(entry[25] & 0x80) && !!(entry[25] & 2) == !!slash && size >= name_length && !memcmp(member, name, name_length)
                     && (size == name_length || name[name_length] == ';')) {
                     size_t file_size = le32(entry + 10);
                     uint64_t start = (uint64_t)le32(entry + 2) * CD_SECTOR;
                     if (!file_size || file_size > MAX_FILE || start > image_size || file_size > image_size-start)
                         return false;
+                    if (slash) {
+                        if (subdir) return false;
+                        subdir = true;
+                        member = slash+1;
+                        offset = start;
+                        length = file_size;
+                        goto scan_directory;
+                    }
                     *result = (GdMedia){.stream = file, .offset = start, .size = file_size};
                     return true;
                 }
@@ -151,9 +175,9 @@ static bool cd_root_extent(FILE *file, const char *member, size_t image_size, Gd
 
 static bool cd_media(const GameData *game, const char *member, GdMedia *media) {
     static const char *paths[] = {"cd/RLOFT.ISO", "RLOFT.ISO"};
-    for (unsigned i = 0; i < sizeof(paths)/sizeof(*paths); ++i) {
+    for (unsigned i = 0; i < (game->disc_name ? 1 : sizeof(paths)/sizeof(*paths)); ++i) {
         char path[8192];
-        int length = snprintf(path, sizeof(path), "%s/%s", game->directory, paths[i]);
+        int length = snprintf(path, sizeof(path), "%s/%s", game->directory, game->disc_name ? game->disc_name : paths[i]);
         if (length < 0 || (size_t)length >= sizeof(path)) return false;
         FILE *file = gd_open_file(path);
         if (!file) continue;
@@ -165,7 +189,8 @@ static bool cd_media(const GameData *game, const char *member, GdMedia *media) {
 }
 
 bool gd_open_media(const GameData *game, const char *member, GdMedia *media) {
-    /* Callers supply a root member, never a path from game data. */
+    /* Subdirectories resolve only inside the disc image. */
+    if (game->disc_name && strchr(member, '/')) return cd_media(game, member, media);
     if (!member[0] || strpbrk(member, "/\\:") || !strcmp(member, "..")) return false;
     char path[8192];
     int length = snprintf(path, sizeof(path), "%s/%s", game->directory, member);
@@ -239,7 +264,7 @@ bool gd_text(GameData *game, unsigned id, char *text, size_t capacity) {
     return true;
 }
 
-static bool lzss(GameData *game, const uint8_t *source, size_t length, uint8_t *output, size_t expected) {
+bool gd_unpack(GameData *game, const uint8_t *source, size_t length, uint8_t *output, size_t expected) {
     uint8_t history[4096];
     memset(history, 0xfe, sizeof(history));
     size_t read = 0, written = 0;
@@ -326,14 +351,18 @@ bool gd_open(GameData *game, const char *directory) {
     return gd_open_with_original(game, directory, directory);
 }
 
-bool gd_open_with_original(GameData *game, const char *directory, const char *original_directory) {
+bool gd_open_resources(GameData *game, GdGameId id, const char *directory, const char *disc,
+                       unsigned archives, unsigned palettes, unsigned npc_stride) {
     memset(game, 0, sizeof(*game));
+    game->game_id = id;
     if (strlen(directory) >= sizeof(game->directory)) return fail(game, "Game directory is too long");
+    if (archives > 11 || !npc_stride) return false;
+    game->disc_name = disc;
     strcpy(game->directory, directory);
     GdArchive colors = {0};
     if (!read_file(game, "COLORS", &colors)) return false;
     unsigned palette_count = colors.bytes[0];
-    if (!palette_count || palette_count > 32 || colors.size != 1 + (size_t)palette_count * 768) {
+    if (!palette_count || palette_count > palettes || palettes > 96 || colors.size != 1 + (size_t)palette_count * 768) {
         free(colors.bytes); return fail(game, "Unsupported palette file");
     }
     game->palette_count = palette_count;
@@ -348,16 +377,27 @@ bool gd_open_with_original(GameData *game, const char *directory, const char *or
         }
     }
     free(colors.bytes);
-    for (unsigned r = 0; r < 9; ++r) {
+    for (unsigned r = 0; r < archives; ++r) {
         char name[16]; snprintf(name, sizeof(name), "RES%u", r);
-        if (!read_file(game, name, &game->resources[r]) || !validate_archive(game, &game->resources[r])) return false;
+        GdArchive *archive = &game->resources[r];
+        if (!read_file(game, name, archive)) {
+            GdMedia media = {0};
+            if (!disc || !cd_media(game, name, &media)) return false;
+            archive->bytes = malloc(media.size);
+            archive->size = media.size;
+            bool ok = archive->bytes && gd_read_media(&media, 0, archive->bytes, media.size);
+            gd_close_media(&media);
+            if (!ok) return fail(game, "Cannot read disc archive");
+            game->error[0] = 0;
+        }
+        if (!validate_archive(game, archive)) return false;
     }
     if (!read_file(game, "LEVELS.DAT", &game->levels) || !validate_archive(game, &game->levels)) return false;
     unsigned total = 0;
-    for (unsigned r = 0; r < 9; ++r) total += game->resources[r].count;
+    for (unsigned r = 0; r < archives; ++r) total += game->resources[r].count;
     game->images = calloc(total ? total : 1, sizeof(*game->images));
     if (!game->images) return fail(game, "Out of memory for image index");
-    for (unsigned r = 0; r < 9; ++r) {
+    for (unsigned r = 0; r < archives; ++r) {
         for (unsigned i = 0; i < game->resources[r].count; ++i) {
             const uint8_t *bytes; size_t size;
             if (!gd_entry(&game->resources[r], i, &bytes, &size)) return fail(game, "Invalid resource entry");
@@ -370,8 +410,48 @@ bool gd_open_with_original(GameData *game, const char *directory, const char *or
         }
     }
     if (!game->image_count) return fail(game, "No supported images found");
-    load_definitions(game, "NPCS.DAT", NPC_DEFINITION_SIZE, &game->npc_definitions);
+    load_definitions(game, "NPCS.DAT", npc_stride, &game->npc_definitions);
     load_definitions(game, "OBJECTS.DAT", OBJECT_DEFINITION_SIZE, &game->object_definitions);
+    return true;
+}
+
+bool gd_open_stone(GameData *game, const char *directory) {
+    if (!gd_open_resources(game, GD_STONE, directory, "gog.game", 9, 94, 88)) return false;
+    static const unsigned slots[] = {174,640,255,2542,1373,195,395,62,31};
+    for (unsigned i=0; i<9; ++i)
+        if (game->resources[i].count != slots[i]) return fail(game,"Unexpected Stone Prophet archive");
+    if (game->palette_count != 94 || game->levels.count != 43 || game->npc_definitions.count != 110
+        || game->object_definitions.count != 516) return fail(game,"Unexpected Stone Prophet tables");
+    if (!read_file(game,"RES9",&game->dialogue_archive)
+        || !validate_archive(game,&game->dialogue_archive) || game->dialogue_archive.count != 626)
+        return fail(game,"Invalid Stone Prophet RES9");
+    GdArchive init = {0};
+    if (!read_file(game,"INIT",&init)) return false;
+    const uint8_t *b = init.bytes;
+    if (init.size < 2454 || le16(b+92) != 236 || le16(b+22) != 1310) {
+        free(init.bytes);
+        return fail(game,"Invalid Stone Prophet INIT");
+    }
+    game->equipment_art_base = le16(b+8);
+    game->portrait_base = le16(b+10);
+    game->npc_sprite_base = le16(b+14);
+    game->scenery_sprite_base = le16(b+16);
+    game->object_sprite_base = le16(b+18);
+    game->plane_base = le16(b+22);
+    game->dialogue_base = le16(b+38);
+    game->dialogue_art_base = le16(b+36);
+    game->dialogue_base_available = game->dialogue_base==566 && game->dialogue_art_base==39;
+    for (unsigned i=0; i<11; ++i) game->stone_banks[i] = le16(b+42+2*i);
+    game->scenery_count = le16(b+92);
+    game->scenery = malloc(game->scenery_count*10);
+    if (game->scenery) memcpy(game->scenery,b+94,game->scenery_count*10);
+    free(init.bytes);
+    game->sprite_bases_available = true;
+    return game->scenery || fail(game,"Out of memory for scenery");
+}
+
+bool gd_open_with_original(GameData *game, const char *directory, const char *original_directory) {
+    if (!gd_open_resources(game, GD_STRAHD, directory, NULL, 9, 32, NPC_DEFINITION_SIZE)) return false;
     GdArchive init = {0};
     if (read_file(game, "INIT", &init) && init.size >= 12) {
         game->interface_base = le16(init.bytes);
@@ -413,7 +493,7 @@ void gd_close(GameData *game) {
     free(game->object_definitions.bytes);
     free(game->dialogue_archive.bytes);
     free(game->text_archive.bytes);
-    for (unsigned i = 0; i < 9; ++i) free(game->resources[i].bytes);
+    for (unsigned i = 0; i < 11; ++i) free(game->resources[i].bytes);
     free(game->levels.bytes);
     free(game->images);
     memset(game, 0, sizeof(*game));
@@ -429,7 +509,7 @@ static bool decode_image(GameData *game, const GdImageRef *ref, const uint8_t *b
         ok = size - 13 == expected;
         if (ok) memcpy(result, bytes + 13, expected);
         else fail(game, "Invalid uncompressed image length");
-    } else if (ref->codec == 3) ok = lzss(game, bytes + 13, size - 13, result, expected);
+    } else if (ref->codec == 3) ok = gd_unpack(game, bytes + 13, size - 13, result, expected);
     else fail(game, "Unsupported image compression");
     if (!ok) { free(result); return false; }
     *pixels = result; *width = ref->width; *height = ref->height * ref->count;
@@ -445,14 +525,24 @@ bool gd_decode_image(GameData *game, unsigned image, uint8_t **pixels, unsigned 
     return decode_image(game, ref, bytes, size, pixels, width, height);
 }
 
-bool gd_dialogue_image(GameData *game, unsigned offset, unsigned width, unsigned height, uint8_t **out) {
+static bool dialogue_art(GameData *game, unsigned index, unsigned width, unsigned height, uint8_t **out) {
     const uint8_t *bytes; size_t size;
-    if (!game->dialogue_archive.bytes || offset >= game->dialogue_base-game->dialogue_art_base
-        || !gd_entry(&game->dialogue_archive, game->dialogue_art_base+offset, &bytes, &size)
+    if (!game->dialogue_archive.bytes || index >= game->dialogue_base
+        || !gd_entry(&game->dialogue_archive, index, &bytes, &size)
         || size < 13 || memcmp(bytes, "EH\1", 3) || le16(bytes+3) != 8 || le16(bytes+7) != 1
         || le16(bytes+5) != height || bytes[9]*8u != width || (size_t)width*height > MAX_PIXELS) return false;
-    GdImageRef ref = {9, offset, width, 1, height, bytes[11]};
+    GdImageRef ref = {9, index, width, 1, height, bytes[11]};
     return decode_image(game, &ref, bytes, size, out, &width, &height);
+}
+
+bool gd_dialogue_image(GameData *game, unsigned offset, unsigned width, unsigned height, uint8_t **out) {
+    return game->dialogue_art_base < game->dialogue_base
+        && offset < game->dialogue_base-game->dialogue_art_base
+        && dialogue_art(game, game->dialogue_art_base+offset, width, height, out);
+}
+
+bool gd_stone_handout(GameData *game, unsigned index, uint8_t **out) {
+    return game->game_id == GD_STONE && index < game->dialogue_art_base && dialogue_art(game,index,320,400,out);
 }
 
 bool gd_decode_font(GameData *game, unsigned id, uint8_t **pixels, uint8_t widths[128],
@@ -469,7 +559,7 @@ bool gd_decode_font(GameData *game, unsigned id, uint8_t **pixels, uint8_t width
     size_t size = (size_t)128*w*h;
     uint8_t *decoded = malloc(size);
     if (!decoded) return fail(game, "Out of memory for cinematic font");
-    if (!lzss(game, entry+141, length-141, decoded, size)) { free(decoded); return false; }
+    if (!gd_unpack(game, entry+141, length-141, decoded, size)) { free(decoded); return false; }
     memcpy(widths, entry+5, 128);
     *width = w;
     *height = h;
@@ -480,6 +570,24 @@ bool gd_decode_font(GameData *game, unsigned id, uint8_t **pixels, uint8_t width
 
 bool gd_decode_texture(GameData *game, unsigned index, uint8_t **pixels, unsigned *width, unsigned *height) {
     const uint8_t *bytes; size_t size;
+    if (game->game_id == GD_STONE) {
+        if (!gd_entry(&game->resources[4], index, &bytes, &size) || size < 10
+            || memcmp(bytes,"EH\5\5\0\3",6)) return false;
+        unsigned declared = le32(bytes+6);
+        if (declared != 12290 && declared != 4098) return false;
+        bool wall = declared == 12290;
+        uint8_t *data = malloc(declared);
+        if (!data) return false;
+        if (!gd_unpack(game,bytes+10,size-10,data,wall ? declared : 4096) || (wall && le16(data)!=192)) {
+            free(data);
+            return false;
+        }
+        if (wall) memmove(data,data+2,12288);
+        *pixels = data;
+        *width = 64;
+        *height = wall ? 192 : 64;
+        return true;
+    }
     if (!gd_entry(&game->resources[4], index, &bytes, &size) || size < 7
         || memcmp(bytes, "EH\6", 3) || le16(bytes + 3) != 0)
         return fail(game, "Unsupported wall resource");
@@ -487,7 +595,7 @@ bool gd_decode_texture(GameData *game, unsigned index, uint8_t **pixels, unsigne
     if (length != 8192 && length != 4096) return fail(game, "Unsupported wall dimensions");
     uint8_t *result = malloc(length);
     if (!result) return fail(game, "Out of memory for texture");
-    if (!lzss(game, bytes + 7, size - 7, result, length)) { free(result); return false; }
+    if (!gd_unpack(game, bytes + 7, size - 7, result, length)) { free(result); return false; }
     *pixels = result; *width = 64; *height = length / 64;
     return true;
 }
@@ -495,6 +603,7 @@ bool gd_decode_texture(GameData *game, unsigned index, uint8_t **pixels, unsigne
 unsigned gd_plane_resource(const GameData *game, int slot) {
     if (slot < 0) return UINT_MAX;
     unsigned index = game->plane_base + (unsigned)slot;
+    if (game->game_id == GD_STONE) return slot < 63 ? index : UINT_MAX;
     const uint8_t *bytes;
     size_t size;
     if (!gd_entry(&game->resources[4], index, &bytes, &size) || size < 7
@@ -509,8 +618,10 @@ bool gd_placement_sprite(const GameData *game, const GdPlacement *placement,
     const GdArchive *table;
     switch (placement->kind) {
     case GD_PLACEMENT_NPC:
+        /* Definition zero is a desert storm marker, without actor artwork. */
+        if (game->game_id == GD_STONE && !type) return false;
         table = &game->npc_definitions;
-        stride = NPC_DEFINITION_SIZE;
+        stride = game->game_id == GD_STONE ? 88 : NPC_DEFINITION_SIZE;
         sprite_offset = 0x14;
         base = game->npc_sprite_base;
         break;
@@ -520,11 +631,11 @@ bool gd_placement_sprite(const GameData *game, const GdPlacement *placement,
         sprite_offset = 0x28;
         base = game->object_sprite_base;
         /* The archive loader substitutes this definition before rendering. */
-        if (type == 0x54 && !placement->player_drop) type = 0x58;
+        if (game->game_id != GD_STONE && type == 0x54 && !placement->player_drop) type = 0x58;
         break;
     case GD_PLACEMENT_AUXILIARY: {
         if (type >= game->scenery_count) return false;
-        const uint8_t *row = game->scenery + type*7;
+        const uint8_t *row = game->scenery + type*(game->game_id == GD_STONE ? 10 : 7);
         unsigned index = game->scenery_sprite_base + le16(row);
         if (!row[4] || index >= game->resources[3].count) return false;
         if (placement->frame_offset < game->resources[3].count-index) index += placement->frame_offset;
@@ -555,7 +666,7 @@ void gd_project_scenery(const GameData *game, GdMap *map, uint64_t ticks) {
         GdPlacement *placement = &map->placements[i];
         unsigned type = placement->type_id;
         if (placement->kind != GD_PLACEMENT_AUXILIARY || type >= game->scenery_count || type == 0x54) continue;
-        const uint8_t *def = game->scenery + type*7;
+        const uint8_t *def = game->scenery + type*(game->game_id == GD_STONE ? 10 : 7);
         unsigned poses = def[5];
         /* Ordinary one-direction loops from C+0x1befc. Multipose turning
            scenery remains static until its directional modes are verified. */
@@ -566,10 +677,10 @@ void gd_project_scenery(const GameData *game, GdMap *map, uint64_t ticks) {
     }
 }
 
-static bool read_sprite_columns(const uint8_t *data, size_t size, GdSprite *result) {
+static bool read_sprite_columns(const uint8_t *data, size_t size, GdSprite *result, unsigned rows, bool stone) {
     if (size < 12) return false;
     unsigned anchor = le16(data), left = le16(data + 2), right = le16(data + 4);
-    if ((anchor & 1) || anchor / 2 > 128 || right < left || right >= 128) return false;
+    if ((anchor & 1) || !rows || rows > 2048 || anchor / 2 > rows || right < left || right >= rows) return false;
     unsigned width = right - left + 1;
     size_t directory_end = 10 + (size_t)width * 2;
     if (directory_end > size - 2) return false;
@@ -579,7 +690,10 @@ static bool read_sprite_columns(const uint8_t *data, size_t size, GdSprite *resu
         if (column < directory_end || column > size - 2) return false;
         if (column < first_column) first_column = column;
     }
-    uint16_t *texels = calloc((size_t)width * GD_SPRITE_ROWS, sizeof(*texels));
+    /* Some EH6 poses extend past the descriptor bottom. Validate against
+       the observed canvas limit and retain the actual occupied height. */
+    unsigned used = 1;
+    uint16_t *texels = calloc((size_t)width * rows, sizeof(*texels));
     if (!texels) return false;
     bool has_pixels = false;
     for (unsigned x = 0; x < width; ++x) {
@@ -595,7 +709,7 @@ static bool read_sprite_columns(const uint8_t *data, size_t size, GdSprite *resu
             unsigned start = start_twice / 2, end = end_twice / 2;
             int source = bias + (int)start;
             if (((start_twice | end_twice) & 1) || start < previous_end || start >= end
-                || end > GD_SPRITE_ROWS || source < (int)directory_end
+                || end > rows || source < (int)directory_end
                 || (size_t)source + end - start > first_column) {
                 free(texels);
                 return false;
@@ -603,16 +717,50 @@ static bool read_sprite_columns(const uint8_t *data, size_t size, GdSprite *resu
             for (unsigned y = start; y < end; ++y)
                 texels[(size_t)y * width + x] = 0x100u | data[source + (int)(y - start)];
             has_pixels = true;
+            if (end > used) used = end;
             previous_end = end;
             column += 6;
         }
         if (column > size - 2) { free(texels); return false; }
     }
+    if (stone && used < rows) {
+        uint16_t *trimmed = realloc(texels,(size_t)width*used*sizeof(*texels));
+        if (trimmed) texels = trimmed;
+        rows = used;
+    }
+    result->rows = rows;
     result->texels = texels;
     result->width = width;
     result->anchor_x = (int)(anchor / 2) - (int)left;
     result->has_pixels = has_pixels;
     return true;
+}
+
+bool gd_sprite_columns(const uint8_t *data, size_t size, GdSprite *result, unsigned rows) {
+    return read_sprite_columns(data, size, result, rows, false);
+}
+
+static bool decode_sprite(GameData *game, const GdArchive *archive, unsigned resource, GdSprite *sprite) {
+    const uint8_t *bytes;
+    size_t size;
+    unsigned header = game->game_id == GD_STONE ? 10 : 7;
+    if (!gd_entry(archive, resource, &bytes, &size) || size < header) return false;
+    if (game->game_id == GD_STONE ? memcmp(bytes,"EH\6\5\0\3",6) : memcmp(bytes,"EH\7\0\0",5)) return false;
+    /* The blank final Stone overlay has four DOS EOF markers. */
+    if (game->game_id == GD_STONE && archive==&game->resources[4] && resource==1309 && size==25
+        && le32(bytes+size-4)==0x1a1a1a1a) size-=4;
+    unsigned length = game->game_id == GD_STONE ? le32(bytes+6) : le16(bytes+5);
+    if (!length || length > 65536) return false;
+    uint8_t *payload = malloc(length);
+    if (!payload) return false;
+    bool ok = gd_unpack(game, bytes + header, size - header, payload, length)
+           && read_sprite_columns(payload, length, sprite, game->game_id == GD_STONE ? 384 : GD_SPRITE_ROWS, game->game_id == GD_STONE);
+    free(payload);
+    return ok;
+}
+
+bool gd_stone_panel(GameData *game, unsigned resource, GdSprite *panel) {
+    return game->game_id == GD_STONE && decode_sprite(game,&game->resources[4],resource,panel);
 }
 
 const GdSprite *gd_sprite(GameData *game, unsigned resource) {
@@ -625,25 +773,13 @@ const GdSprite *gd_sprite(GameData *game, unsigned resource) {
     GdSprite *sprite = &game->sprites[resource];
     if (sprite->loaded) return sprite->texels ? sprite : NULL;
     sprite->loaded = true;
-    const uint8_t *bytes;
-    size_t size;
-    if (!gd_entry(archive, resource, &bytes, &size) || size < 7
-        || memcmp(bytes, "EH\7", 3) || le16(bytes + 3) != 0) return NULL;
-    unsigned length = le16(bytes + 5);
-    if (!length) return NULL;
-    uint8_t *payload = malloc(length);
-    if (!payload) return NULL;
-    bool ok = lzss(game, bytes + 7, size - 7, payload, length)
-           && read_sprite_columns(payload, length, sprite);
-    free(payload);
-    return ok ? sprite : NULL;
+    return decode_sprite(game,archive,resource,sprite) ? sprite : NULL;
 }
 
-static bool load_placements(GameData *game, GdMap *map, const uint8_t *entry,
-                            const size_t section_offsets[7]) {
+bool gd_load_placements(GameData *game, GdMap *map, const uint8_t *entry,
+                            const size_t section_offsets[7], const unsigned count_offsets[3]) {
     /* Header counts are ordered NPC, object, auxiliary on disk.
        The original loader reads the sections in NPC, auxiliary, object order. */
-    const unsigned count_offsets[] = {0x28a, 0x28e, 0x28c};
     unsigned counts[GD_PLACEMENT_KIND_COUNT], total = 0;
     for (unsigned kind = 0; kind < GD_PLACEMENT_KIND_COUNT; ++kind) {
         counts[kind] = le16(entry + section_offsets[0] + count_offsets[kind]);
@@ -719,6 +855,7 @@ bool gd_load_map(GameData *game, unsigned index, GdMap *map) {
     map->floor_slot = sle16(header + 7);
     map->upper_height = header[9];
     map->sky_type = header[0x290];
+    for (unsigned i=0;i<3;++i) map->rest_types[i]=sle16(header+0x292+2*i);
     map->sky_color = header[0x298];
     map->floor_color = header[0x299];
     map->music_track = header[0x29c]; /* Original level header field at D+0x258b4. */
@@ -772,7 +909,7 @@ bool gd_load_map(GameData *game, unsigned index, GdMap *map) {
             map->plane_overrides[y*width+x] = (row[1] & 0x20) ? -(row[9]+1) : row[9]+1;
         }
     }
-    if (!load_placements(game, map, bytes, section_offsets)) {
+    if (!gd_load_placements(game, map, bytes, section_offsets, (const unsigned[]){0x28a, 0x28e, 0x28c})) {
         gd_free_map(map);
         return false;
     }
@@ -823,6 +960,7 @@ bool gd_area_actions(const GameData *game, unsigned level, unsigned group,
 void gd_free_map(GdMap *map) {
     free(map->cells); free(map->doors); free(map->door_by_cell);
     free(map->plane_overrides);
+    free(map->stone_faces);
     free(map->events); free(map->event_columns);
     free(map->placements);
     memset(map, 0, sizeof(*map));

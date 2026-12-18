@@ -65,6 +65,7 @@ WorldDoor *world_state_door(WorldState *state, uint32_t area_id,
     door->fraction = initial_fraction;
     door->target_open = initial_fraction == 1;
     door->moving = false;
+    door->seal_changed = false;
     return door;
 }
 

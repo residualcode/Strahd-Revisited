@@ -4,9 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Area 6, group 7 only. The validated action fixes x, heading, type and source.
-   Keep the live y coordinates in launch order, bounded as at C+0x8aa0. */
-enum { AREA_TRAP_LIMIT = 150, AREA_TRAP_X = 0x3b8000, AREA_TRAP_Y = 0x3e8000 };
+/* Fixed lanes in areas 0 and 6. Keep live shots in launch order,
+   bounded as at C+0x8aa0. */
+enum { AREA_TRAP_LIMIT = 150, AREA_TRAP_X = 0x3b8000, AREA_TRAP_Y = 0x3e8000,
+       TOWER_TRAP_X = 0x2b8000, TOWER_TRAP_Y = 0x18000 };
 typedef struct {
     unsigned count;
     uint32_t y[AREA_TRAP_LIMIT];
@@ -15,10 +16,14 @@ typedef struct {
     unsigned heading[AREA_TRAP_LIMIT];
 } AreaTrap;
 
-static inline bool area_trap_launch(AreaTrap *trap) {
+static inline bool area_trap_launch_at(AreaTrap *trap, uint32_t y) {
     if (trap->count >= AREA_TRAP_LIMIT) return false;
-    trap->y[trap->count++] = AREA_TRAP_Y;
+    trap->y[trap->count++] = y;
     return true;
+}
+
+static inline bool area_trap_launch(AreaTrap *trap) {
+    return area_trap_launch_at(trap, AREA_TRAP_Y);
 }
 
 static inline bool area_trap_active(const AreaTrap *trap) { return trap->count != 0; }

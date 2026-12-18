@@ -1,10 +1,13 @@
-# v0.2.1-alpha · The Ravenloft Experience
+## MistEngine v0.3.0-alpha · The Three Adventures
 
-Changes since [The Complete Adventure](https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.2.0-alpha)
+The shared Setup screen selects one of three adventures and validates its original files. Each game has independent preferences and saves.
 
-- **M003 · Atmosphere.** Restored opening messages and added optional Enhanced CRT presets, vignette, local lights, mist and volumetric effects. Reused sprite sorting storage between frames.
-- **M004 · The journey.** Restored opening portraits and the walk into the mists. Revised load penalties and melee bonuses. Improved Identify works across the caster’s items and Heal restores health to living targets. Several side areas now respond to keys, switches, pressure plates and stairs. Added feedback for locks and switches.
-- **M005 · Sound.** Revised score changes around combat, tempo and overlapping notes. Added area ambience, nearby creature calls, dialogue speech from CD data, scripted cues and distinct ending music. Enhanced can pan selected effects.
-- **M005B · Dialogue.** Added optional spacing and larger dialogue text with matching page breaks and click targets. Removed the experimental raised lettering. Its old preference has no effect.
-- **M005C · Crossing the mist.** Kept the Enhanced HUD visible and restored captured aim after the reply sequence. Added two opt-in experiments for the opening assassin and outdoor skies.
-- **Ending credits.** Audio now refills between credit frames to prevent regular gaps in the closing cue.
+Strahd includes the complete route through credits in Classic and Enhanced, optimized rendering with software fallback, restored ambient animation and aligned multipart scenery. Enhanced dialogue uses a clearer serif face. Classic retains the original lettering.
+
+## Known limitations
+
+- Strahd wildlife animates in place. Movement and disappearance remain approximate. Furniture changes between discrete viewing angles. The experimental Metal forest renderer is disabled.
+- Stone Prophet implements both endings and exercises them with test fixtures. A legitimate campaign victory remains unverified.
+- Menzoberranzan has reached both ending films in native testing. Complete DOS parity remains unverified.
+- Both experimental games lack parts of Strahd's interface and Escape menu.
+- One playtester found floor-item interactions in Svalich Woods ambiguous. This observation remains unconfirmed.

@@ -27,7 +27,10 @@
 #endif
 
 enum {
-    SAVE_FORMAT = 1, SAVE_FORMAT_CURSOR = 2, SAVE_FORMAT_ROSTER = 3,
+    SAVE_FORMAT = 1, SAVE_FORMAT_CURSOR = 2, SAVE_FORMAT_ROSTER = 3, SAVE_FORMAT_CONDITIONS = 4, SAVE_FORMAT_HASTE = 5,
+    SAVE_FORMAT_WARDS = 6, SAVE_FORMAT_DIVINE = 7,
+    SAVE_FORMAT_NOTES = 8, SAVE_FORMAT_COMBINED = 9, SAVE_FORMAT_HANDS = 10,
+    SAVE_FORMAT_SENSES = 11,
     HEADER_SIZE = 24, MAX_PAYLOAD = 1024*1024,
     MAX_AREAS = 256, MAX_ACTORS = 8192, MAX_DOORS = 4096, MAX_CHANGES = 4096
 };
@@ -38,7 +41,7 @@ typedef struct {
     uint8_t *bytes;
     size_t size, offset;
     unsigned version;
-    bool reading, failed;
+    bool reading, failed, standalone;
 } SaveCodec;
 
 const char *save_message(SaveResult result) {
@@ -215,6 +218,8 @@ static bool directory_child(const char *directory, const char *name, char path[S
     return length > 0 && length < SAVE_PATH_SIZE;
 }
 
+static bool safe_directory(const char *path);
+
 bool developer_path(char path[SAVE_PATH_SIZE], bool child) {
     size_t len = strlen(path);
     const char *suffix = child ? "/Developer" : "-Developer";
@@ -222,6 +227,12 @@ bool developer_path(char path[SAVE_PATH_SIZE], bool child) {
     strcat(path, suffix);
 #ifdef _WIN32
     for (char *p = path; *p; ++p) if (*p == '/') *p = '\\';
+#endif
+    return safe_directory(path);
+}
+
+static bool safe_directory(const char *path) {
+#ifdef _WIN32
     wchar_t wide[SAVE_PATH_SIZE];
     if (!wide_path(path, wide)) return false;
     DWORD flags = GetFileAttributesW(wide);
@@ -272,6 +283,35 @@ SaveResult save_directory(const char *path, const char *original, bool create,
     return SAVE_OK;
 }
 
+/* Use the save writer's private temporary file and atomic, no-replace
+   publication on both platforms. Never write into a linked Maps directory. */
+bool save_map_image(const char *saves, const char *original, const char *stem, const void *png,
+                    size_t length, char result[96]) {
+    char base[SAVE_PATH_SIZE], child[SAVE_PATH_SIZE], dir[SAVE_PATH_SIZE];
+    if (!png || !length || !*stem || strlen(stem)>56 || strspn(stem,"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")!=strlen(stem)
+        || save_directory(saves,original,true,base)!=SAVE_OK || !directory_child(base,"Maps",child)
+        || !safe_directory(child) || save_directory(child,original,true,dir)!=SAVE_OK || strcmp(child,dir)) return false;
+    for (unsigned n=1; n<=9999; ++n) {
+        char file[80], path[SAVE_PATH_SIZE], temp[SAVE_PATH_SIZE];
+        snprintf(file,sizeof(file),"%s-%04u.png",stem,n);
+        if (!directory_child(dir,file,path)) return false;
+        SaveResult status=file_status(path);
+        if (status==SAVE_OCCUPIED) continue;
+        if (status!=SAVE_EMPTY) return false;
+        FILE *out=open_temp(path,temp);
+        if (!out) return false;
+        bool ok=fwrite(png,1,length,out)==length;
+        if (fclose(out)!=0) ok=false;
+        status=ok ? publish(temp,path,false) : SAVE_IO;
+        remove_temp(temp);
+        if (status==SAVE_OCCUPIED) continue;
+        if (status!=SAVE_OK) return false;
+        snprintf(result,96,"Maps/%s",file);
+        return true;
+    }
+    return false;
+}
+
 static bool profile_path(const char *settings, const char *original, bool create, char path[SAVE_PATH_SIZE]) {
     char directory[SAVE_PATH_SIZE];
     if (save_directory(settings, original, create, directory) != SAVE_OK) return false;
@@ -297,20 +337,23 @@ static bool read_audio_defaults(FILE *file, AudioDefaults *out, GraphicsSettings
     if (music > 100 || effects > 100) return false;
     *out = (AudioDefaults){music, effects, line[14]=='1', line[15]=='1', true};
     /* The seventh legacy digit belonged to text. Never interpret it as
-       an enabled model. Optional trailing digits are an indivisible pair. */
-    enum { LEGACY = 17, EXTENDED = 19 };
-    char record[EXTENDED+1];
+       an enabled model. The model/sky pair optionally precedes the renderer. */
+    enum { LEGACY = 17, EXTENDED = 19, RENDERER = 20 };
+    char record[RENDERER+1];
     n = fread(record, 1, sizeof(record), file);
     if (ferror(file)) return false;
     if (!n) return true;
-    if ((n != LEGACY && n != EXTENDED) || memcmp(record,"graphics=",9) || record[n-1]!='\n'
+    if ((n != LEGACY && n != EXTENDED && n != RENDERER) || memcmp(record,"graphics=",9) || record[n-1]!='\n'
         || (record[15]!='0' && record[15]!='1')) return false;
     for (unsigned i = 0; i < FX_COUNT; ++i) {
-        if (i >= FX_MODELS && n == LEGACY) {
+        if ((i >= FX_MODELS && n == LEGACY) || (i == FX_RENDERER && n != RENDERER)) {
             graphics->value[i] = 0;
             continue;
         }
         unsigned digit = (unsigned)(record[9+i+(i>=FX_MODELS)]-'0');
+        /* Import the M009A GPU Forest choice as accelerated presentation
+           in builds without that experimental renderer. */
+        if (i == FX_RENDERER && digit == 2) digit = graphics_max(i);
         if (digit > graphics_max(i)) return false;
         graphics->value[i] = (unsigned char)digit;
     }
@@ -331,8 +374,9 @@ static bool write_audio_defaults(FILE *file, AudioDefaults audio, GraphicsSettin
     for (unsigned i = 0; i < FX_MODELS; ++i)
         if (fputc('0'+graphics.value[i], file) == EOF) return false;
     if (fputc('0',file)==EOF) return false;
-    if ((graphics.value[FX_MODELS] || graphics.value[FX_SKY])
+    if ((graphics.value[FX_MODELS] || graphics.value[FX_SKY] || graphics.value[FX_RENDERER])
         && fprintf(file,"%u%u",(unsigned)graphics.value[FX_MODELS],(unsigned)graphics.value[FX_SKY])!=2) return false;
+    if (graphics.value[FX_RENDERER] && fputc('0'+graphics.value[FX_RENDERER],file)==EOF) return false;
     return fputc('\n',file)!=EOF;
 }
 
@@ -585,6 +629,18 @@ static void *read_array(SaveCodec *codec, size_t count, size_t limit, size_t ele
     return array;
 }
 
+/* The standalone trials used v8 and v9 without the campaign's notes
+   section. Their party fields match the combined v10 and v11 layouts. */
+static bool shared_version(unsigned version) {
+    return version==SAVE_FORMAT_NOTES || version==SAVE_FORMAT_COMBINED;
+}
+
+static unsigned combat_format(const SaveCodec *codec) {
+    if (codec->standalone)
+        return codec->version==SAVE_FORMAT_NOTES ? SAVE_FORMAT_HANDS : SAVE_FORMAT_SENSES;
+    return codec->version==SAVE_FORMAT_NOTES ? SAVE_FORMAT_CONDITIONS : codec->version;
+}
+
 static void member_fields(SaveCodec *codec, CampaignMember *member) {
     ARRAY(member->name);
     SIGNED(member->hp); SIGNED(member->max_hp); SIGNED(member->portrait_offset);
@@ -596,6 +652,36 @@ static void member_fields(SaveCodec *codec, CampaignMember *member) {
     for (unsigned i = 0; i < PARTY_CLASSES; ++i) UNSIGNED(member->experience[i], 4);
     for (unsigned i = 0; i < PARTY_HANDS; ++i) UNSIGNED(member->hand_ready[i], 8);
     ARRAY(member->spellbook);
+    if (codec->version >= SAVE_FORMAT_CONDITIONS) {
+        UNSIGNED(member->conditions, 2);
+        UNSIGNED(member->slow_poison_until, 8);
+        FLAG(member->negative_plane);
+        FLAG(member->drained_fatal);
+    }
+    if (combat_format(codec) >= SAVE_FORMAT_HASTE) UNSIGNED(member->haste_until, 8);
+    if (combat_format(codec) >= SAVE_FORMAT_WARDS) {
+        UNSIGNED(member->shield_until, 8); UNSIGNED(member->scales_until, 8);
+        UNSIGNED(member->stoneskin, 1);
+    }
+    if (combat_format(codec) >= SAVE_FORMAT_DIVINE) {
+        DivineState *d=&member->divine;
+        UNSIGNED(d->bless_until,8); UNSIGNED(d->aid_until,8);
+        UNSIGNED(d->prayer_until,8); UNSIGNED(d->hidden_until,8);
+        UNSIGNED(d->aid_hp,4); FLAG(d->fortified);
+    }
+    if (combat_format(codec)>=SAVE_FORMAT_HANDS) {
+        for (unsigned h=0;h<PARTY_HANDS;++h) UNSIGNED(member->magic_until[h],8);
+        for (unsigned i=0;i<2;++i) {
+            UNSIGNED(member->draw_until[i],8);
+            UNSIGNED(member->draw_bonus[i],1);
+        }
+        UNSIGNED(member->drain_until,8);
+        UNSIGNED(member->drain_hp,1);
+    }
+    if (combat_format(codec)>=SAVE_FORMAT_SENSES) {
+        for (unsigned i=0;i<SENSE_COUNT;++i) UNSIGNED(member->sense_until[i],8);
+        FLAG(member->invisible);
+    }
     UNSIGNED(member->spell_armor, 2); UNSIGNED(member->blur_until, 8);
     SIGNED(member->base_armor_class); UNSIGNED(member->identified, 4);
     for (unsigned i = 0; i < CAMPAIGN_SLOTS; ++i) {
@@ -611,7 +697,7 @@ static void campaign_fields(SaveCodec *codec, Campaign *campaign) {
     ARRAY(campaign->original_flags); SIGNED(campaign->assassin_hp);
     UNSIGNED(campaign->combat_tick, 8); UNSIGNED(campaign->spell_ready, 8);
     REAL(campaign->combat_remainder); UNSIGNED(campaign->next_hand, 1);
-    unsigned members = codec->version == SAVE_FORMAT_ROSTER ? campaign_size(campaign) : SAVE_LEGACY_MEMBERS;
+    unsigned members = codec->version >= SAVE_FORMAT_ROSTER ? campaign_size(campaign) : SAVE_LEGACY_MEMBERS;
     if (campaign->next_hand >= members*PARTY_HANDS) codec->failed = true;
     REAL(campaign->hour_elapsed); FLAG(campaign->camp_contents_available);
     for (unsigned i = 0; i < CAMP_CONTAINERS; ++i) {
@@ -627,6 +713,8 @@ static void actor_fields(SaveCodec *codec, NpcActor *actor) {
     UNSIGNED(actor->record_offset, 4); UNSIGNED(actor->x_fixed, 4); UNSIGNED(actor->y_fixed, 4);
     UNSIGNED(actor->heading, 1); UNSIGNED(actor->gait, 1); UNSIGNED(actor->wait, 2);
     SIGNED(actor->hp); FLAG(actor->awake); FLAG(actor->alternate_hit);
+    if (combat_format(codec) >= SAVE_FORMAT_WARDS) { FLAG(actor->slowed); FLAG(actor->held); }
+    if (combat_format(codec) >= SAVE_FORMAT_DIVINE) FLAG(actor->turned);
     UNSIGNED(actor->phase, 1); UNSIGNED(actor->disposition, 1);
 }
 
@@ -661,12 +749,12 @@ static void prefix_fields(SaveCodec *codec, SavedAdventure *state) {
     Campaign *campaign = &state->campaign;
     UNSIGNED(state->level, 2); UNSIGNED(campaign->hour, 1); UNSIGNED(state->member, 1);
     unsigned count = SAVE_LEGACY_MEMBERS;
-    if (codec->version == SAVE_FORMAT_ROSTER) {
+    if (codec->version >= SAVE_FORMAT_ROSTER) {
         if (!codec->reading) count = campaign_size(campaign);
         UNSIGNED(count, 1);
         ARRAY(campaign->companion);
         UNSIGNED(campaign->departed_mask, 2);
-        if (count == CAMPAIGN_FOUNDERS && !campaign->departed_mask) codec->failed = true;
+        if (codec->version == SAVE_FORMAT_ROSTER && count == CAMPAIGN_FOUNDERS && !campaign->departed_mask) codec->failed = true;
     } else if (campaign->departed_mask) codec->failed = true;
     if (codec->failed || state->member >= count || !roster_valid(campaign,count)) {
         codec->failed = true;
@@ -687,6 +775,7 @@ static void world_fields(SaveCodec *codec, WorldState *world) {
         WorldDoor *door = &world->doors[i];
         UNSIGNED(door->area_id, 2); UNSIGNED(door->original_record_id, 4);
         REAL(door->fraction); FLAG(door->target_open); FLAG(door->moving);
+        if (combat_format(codec)>=SAVE_FORMAT_SENSES) FLAG(door->seal_changed);
     }
     UNSIGNED(world->change_count, 4);
     if (codec->reading) {
@@ -752,10 +841,46 @@ static void adventure_fields(SaveCodec *codec, SavedAdventure *state, unsigned l
             item->in_bounds = item->player_drop = true;
         }
     }
-    if (codec->version == SAVE_FORMAT_CURSOR || codec->version == SAVE_FORMAT_ROSTER) {
+    if (codec->version == SAVE_FORMAT_CURSOR || codec->version >= SAVE_FORMAT_ROSTER) {
         UNSIGNED(state->campaign.cursor_item, 2);
         FLAG(state->campaign.cursor_identified);
     }
+    if (codec->version >= SAVE_FORMAT_CONDITIONS) {
+        ARRAY(state->campaign.quiver_spent);
+        for (unsigned i=0; i<64; ++i) if (state->campaign.quiver_spent[i]>8) codec->failed=true;
+        for (unsigned i=0; i<CHART_AREAS; ++i) {
+            bool present=state->history.area[i]!=NULL;
+            FLAG(present);
+            if (!present) continue;
+            if (codec->reading) state->history.area[i]=read_array(codec,CHART_BYTES,CHART_BYTES,1);
+            if (codec->failed || !state->history.area[i]) { codec->failed=true; return; }
+            transfer(codec,state->history.area[i],CHART_BYTES);
+        }
+    }
+    if (codec->version>=SAVE_FORMAT_NOTES && !codec->standalone) {
+        Exploration *h=&state->history;
+        UNSIGNED(h->count,1);
+        if ((!h->count && codec->version<SAVE_FORMAT_HANDS) || h->count>CHART_NOTES) { codec->failed=true; return; }
+        for (unsigned i=0;i<h->count;++i) {
+            ChartNote *n=h->notes+i;
+            UNSIGNED(n->level,1);
+            UNSIGNED(n->x,1);
+            UNSIGNED(n->y,1);
+            unsigned len=0;
+            if (!codec->reading) while (len<=CHART_LABEL && n->label[len]) ++len;
+            UNSIGNED(len,1);
+            if (!len || len>CHART_LABEL) { codec->failed=true; return; }
+            transfer(codec,n->label,len);
+            if (codec->reading) n->label[len]=0;
+            for (unsigned j=0;j<len;++j)
+                if (n->label[j]<32 || n->label[j]>126) codec->failed=true;
+        }
+    }
+}
+
+void exploration_free(Exploration *history) {
+    for (unsigned i=0; i<CHART_AREAS; ++i) free(history->area[i]);
+    *history=(Exploration){0};
 }
 
 void save_free(SavedAdventure *state) {
@@ -763,6 +888,7 @@ void save_free(SavedAdventure *state) {
     npc_world_free(&state->npcs);
     free(state->animation);
     free(state->drops);
+    exploration_free(&state->history);
     *state = (SavedAdventure){0};
 }
 
@@ -789,7 +915,64 @@ static bool name_valid(const char name[17]) {
     return false;
 }
 
+static bool divine_active(const DivineState *d) {
+    return d->bless_until || d->aid_until || d->prayer_until || d->hidden_until || d->aid_hp || d->fortified;
+}
+
+static bool divine_valid(const DivineState *d,uint64_t tick) {
+    uint64_t times[]={d->bless_until,d->aid_until,d->prayer_until,d->hidden_until};
+    unsigned durations[]={6,21,20,6};
+    for (unsigned i=0;i<4;++i)
+        if (times[i] && (times[i]<=tick || times[i]-tick>durations[i]*1080)) return false;
+    return d->aid_hp<=65535 && (!d->aid_hp || d->aid_until);
+}
+
+static bool senses_active(const CampaignMember *pc) {
+    for (unsigned i=0;i<SENSE_COUNT;++i) if (pc->sense_until[i]) return true;
+    return pc->invisible;
+}
+
+static bool hands_active(const CampaignMember *pc) {
+    if (pc->drain_hp || pc->drain_until) return true;
+    for (unsigned i=0;i<2;++i) {
+        int id=pc->inventory[HAND_RIGHT+i];
+        if ((id>=HAND_CHILL && id<=HAND_LICH) || pc->magic_until[i]
+            || pc->draw_until[i] || pc->draw_bonus[i]) return true;
+    }
+    return false;
+}
+
+static bool hands_valid(const CampaignMember *pc,uint64_t tick) {
+    if (!pc->hp && hands_active(pc)) return false;
+    if (!!pc->drain_hp!=!!pc->drain_until || pc->drain_hp>66 ||
+        (pc->drain_until && (pc->drain_until<=tick || pc->drain_until-tick>10800))) return false;
+    for (unsigned i=0;i<CAMPAIGN_SLOTS;++i)
+        if (i!=HAND_RIGHT && i!=HAND_LEFT && pc->inventory[i]>=HAND_CHILL && pc->inventory[i]<=HAND_LICH)
+            return false;
+    for (unsigned i=0;i<2;++i) {
+        int id=pc->inventory[HAND_RIGHT+i];
+        uint64_t until=pc->magic_until[i];
+        unsigned minutes=id==HAND_CHILL ? 23 : id==HAND_FLAME ? 14 : id==HAND_VAMPIRIC ? 10 :
+                         id==HAND_CLAWS || id==HAND_LICH ? 20 : 0;
+        if (!!minutes!=!!until || (until && (until<=tick || until-tick>minutes*1080))) return false;
+        if (id==HAND_CLAWS && (pc->inventory[HAND_RIGHT+1-i]!=id || pc->magic_until[1-i]!=until)) return false;
+        if (id==HAND_VAMPIRIC && pc->drain_hp) return false;
+        if (minutes && id!=HAND_CLAWS && pc->inventory[HAND_RIGHT+1-i]==id) return false;
+        until=pc->draw_until[i];
+        if (!!pc->draw_bonus[i]!=!!until || pc->draw_bonus[i]>7 || pc->draw_bonus[i]>=pc->attributes[i]
+            || (until && (until<=tick || until-tick>20*1080))) return false;
+    }
+    return true;
+}
+
 static bool member_valid(const GameData *game, const CampaignMember *member, uint64_t tick) {
+    if (!hands_valid(member,tick) || (!member->hp && senses_active(member))) return false;
+    static const unsigned limit[SENSE_COUNT]={200,300,1,10,20};
+    for (unsigned i=0;i<SENSE_COUNT;++i) {
+        uint64_t end=member->sense_until[i];
+        if (end && (end<=tick || end-tick>limit[i]*1080)) return false;
+    }
+    if (!divine_valid(&member->divine,tick) || (!member->hp && divine_active(&member->divine))) return false;
     if (!name_valid(member->name) || member->max_hp < 1 || member->hp < 0 || member->hp > member->max_hp
         || member->race >= CREATION_RACES || member->sex > 1 || member->alignment >= CREATION_ALIGNMENTS
         || member->portrait_offset < -1 || member->portrait_offset >= 4*PORTRAIT_SEX_STRIDE
@@ -797,11 +980,21 @@ static bool member_valid(const GameData *game, const CampaignMember *member, uin
             && game->portrait_base + (unsigned)member->portrait_offset >= game->resources[1].count)
         || member->exceptional_strength > 100 || member->base_exceptional_strength > 100
         || !member->levels[0] || member->base_armor_class < -128 || member->base_armor_class > 127
+        || (member->conditions & ~0x1c00u) || (!member->hp && (member->conditions || member->negative_plane))
+        || (member->hp && member->drained_fatal)
+        || (member->slow_poison_until && (!(member->conditions & POISONED)
+            || member->slow_poison_until <= tick || member->slow_poison_until > tick+20*1080))
+        || (member->haste_until && (!member->hp || member->haste_until <= tick
+            || member->haste_until-tick > 23*1080))
+        || member->stoneskin>14
+        || (!member->hp && (member->shield_until || member->scales_until || member->stoneskin))
+        || (member->shield_until && (member->shield_until<=tick || member->shield_until-tick>100*1080))
+        || (member->scales_until && (member->scales_until<=tick || member->scales_until-tick>200*10800))
         || member->spell_armor > 28
         || (member->blur_until && member->blur_until <= tick)
         || member->blur_until > tick+30*1080) return false;
     for (unsigned i = 0; i < ATTRIBUTES; ++i)
-        if (!member->attributes[i] || member->attributes[i] > 25
+        if ((!member->attributes[i] && i != CONSTITUTION) || member->attributes[i] > 25
             || !member->base_attributes[i] || member->base_attributes[i] > 25) return false;
     unsigned classes = 0;
     bool end = false;
@@ -838,7 +1031,8 @@ static bool companion_valid(const GameData *game, const Campaign *campaign,
         || member->sex != original.sex || member->race != original.race
         || memcmp(member->classes, original.classes, sizeof(member->classes))) return false;
     if (!departed) return true;
-    if (member->identified || member->spell_armor || member->blur_until) return false;
+    if (member->shield_until || member->scales_until || member->stoneskin || divine_active(&member->divine) || hands_active(member) || senses_active(member)) return false;
+    if (member->identified || member->spell_armor || member->blur_until || member->haste_until) return false;
     for (unsigned hand = 0; hand < PARTY_HANDS; ++hand)
         if (member->hand_ready[hand]) return false;
     for (unsigned i = 0; i < CAMPAIGN_SLOTS; ++i)
@@ -894,12 +1088,48 @@ static bool actor_valid(NpcActor *actor, const GameData *game, const GdPlacement
                               : actor->x_fixed != record->x_fixed || actor->y_fixed != record->y_fixed))
         return false;
     actor->def = original.def;
+    /* Pre-M007D saves have the untouched noncombatant row. A dead
+       hostile is distinct. Migrate only the exact old shape and use a
+       separate deterministic roll so a reload cannot advance combat RNG. */
+    unsigned type=record->type_id;
+    if (actor->def.supported && (type==NPC_HELLHOUND || type==NPC_PYRE || type==NPC_LIVING_WALL)) {
+        if (actor->disposition==NPC_NONCOMBATANT) {
+            if (actor->hp || actor->phase!=NPC_IDLE || actor->wait || actor->gait || actor->turned ||
+                actor->held || actor->slowed || actor->heading!=original.heading ||
+                actor->x_fixed!=original.x_fixed || actor->y_fixed!=original.y_fixed ||
+                actor->awake!=original.awake || actor->alternate_hit!=original.alternate_hit) return false;
+            actor->hp=original.hp;
+            actor->disposition=NPC_HOSTILE;
+        }
+        if (actor->disposition!=NPC_HOSTILE || actor->phase==NPC_RECOVER) return false;
+        /* An aligned grid stride can change position, never facing. */
+        if (type==NPC_LIVING_WALL && (actor->phase==NPC_HIT || actor->heading!=original.heading)) return false;
+    }
+    if (actor->turned) {
+        const uint8_t *npc=campaign_npc(game,record->type_id);
+        if (!npc || !(npc[0x3a]&32) || !actor->def.supported || actor->hp<=0
+            || actor->disposition!=NPC_HOSTILE) return false;
+    }
+    if ((actor->slowed || actor->held) && (!actor->def.supported || actor->disposition!=NPC_HOSTILE
+        || record->type_id==15 || (actor->held && (record->type_id==8 || actor->wait>43200)))) return false;
+    /* Before v6 the banshee was an inert placement. Restore its special
+       standing attack without rolling HP or changing any other actor. */
+    if (record->type_id==15 && actor->def.supported) {
+        if (actor->x_fixed!=record->x_fixed || actor->y_fixed!=record->y_fixed) return false;
+        if (actor->disposition==NPC_NONCOMBATANT && !actor->hp && actor->phase==NPC_IDLE && !actor->wait) {
+            actor->disposition=NPC_HOSTILE;
+            actor->hp=1;
+        }
+        return actor->disposition==NPC_HOSTILE && actor->hp==1 && actor->gait<actor->def.walk_frames;
+    }
     if (!actor->def.supported)
         return actor->disposition == NPC_NONCOMBATANT && actor->hp == 0
             && actor->x_fixed == record->x_fixed && actor->y_fixed == record->y_fixed;
     if (record->type_id == 8) {
+        bool released=actor->phase==NPC_RECOVER || actor->phase==NPC_SPECIAL_RECOVER
+            || actor->phase==NPC_RANGED_RECOVER;
         if (actor->hp > (int)actor->def.hit_dice*8 || actor->phase == NPC_COMMITTED
-            || actor->wait > NPC_RECOVERY_TICKS) return false;
+            || actor->wait > (released ? relic_recovery(actor) : npc_delay(actor,NPC_RECOVERY_TICKS))) return false;
         if (actor->disposition == NPC_NONCOMBATANT)
             return actor->phase == NPC_IDLE && !actor->gait && !actor->wait
                 && actor->x_fixed == record->x_fixed && actor->y_fixed == record->y_fixed;
@@ -942,6 +1172,15 @@ static bool change_valid(const WorldChange *change, const GameData *game, const 
             const GdCellEvent *event = &map->events[i];
             if (event->record_offset == key) {
                 unsigned mask = event->raw[0] == 3 ? 4u : event->raw[0] == 2 ? 1u : 0u;
+                /* One-shot switches can only progress from enabled to flipped
+                   and disabled. The paired spinner can only lose enable. */
+                unsigned area = change->area_id, x = event->raw[5], y = event->raw[4];
+                if (event->raw[0] == 2 && ((area == 10 && x == 93 && y == 8)
+                    || (area == 12 && x == 32 && y == 4) || (area == 13 && x == 39 && y == 10)
+                    || (area == 23 && x == 12 && y == 42)))
+                    return change->value == ((event->raw[1] ^ 1u) & ~4u);
+                if (area == 12 && event->raw[0] == 6 && x == 38 && y == 7)
+                    return change->value == (event->raw[1] & ~4u);
                 if ((change->area_id == 6 || change->area_id == 29) && event->raw[0] == 2) mask |= 4;
                 if ((change->area_id == 4 || change->area_id == 6) && event->raw[0] == 6) mask = 4;
                 if ((change->area_id <= 7
@@ -1045,6 +1284,17 @@ static bool validate(SavedAdventure *state, GameData *game) {
         || !clock_valid(state->opening_clock)) return false;
     bool visit[MAX_AREAS] = {false};
     visit[state->level] = visit[campaign_start.level] = true;
+    for (unsigned i=0;i<state->history.count;++i) {
+        const ChartNote *n=state->history.notes+i;
+        unsigned bit=n->y*CHART_SIDE+n->x;
+        if (n->level>=levels || n->level>=CHART_AREAS || n->x>=CHART_SIDE || n->y>=CHART_SIDE ||
+            !state->history.area[n->level] || !(state->history.area[n->level][bit/8] & (1u<<(bit%8)))) return false;
+        for (unsigned j=0;j<i;++j) {
+            const ChartNote *m=state->history.notes+j;
+            if (n->level==m->level && n->x==m->x && n->y==m->y) return false;
+        }
+        visit[n->level]=true;
+    }
     for (unsigned i = 0; i < levels; ++i) {
         if (!clock_valid(state->animation[i])) return false;
         visit[i] |= state->npcs.areas[i].initialized;
@@ -1087,6 +1337,10 @@ static bool validate(SavedAdventure *state, GameData *game) {
         GdMap map;
         if (!gd_load_map(game, level, &map)) return false;
         bool ok = area_valid(state, game, &map, level);
+        for (unsigned i=0;i<state->history.count;++i) {
+            const ChartNote *n=state->history.notes+i;
+            if (n->level==level && (n->x>=map.width || n->y>=map.height)) ok=false;
+        }
         gd_free_map(&map);
         if (!ok) return false;
     }
@@ -1105,8 +1359,7 @@ static SaveResult read_payload(const char *directory, unsigned slot, SaveCodec *
     if (fread(header, 1, sizeof(header), file) == sizeof(header) && !memcmp(header, signature, sizeof(signature))) {
         size_t length = (size_t)little_endian(header+12, 4, 0, true);
         codec->version = (unsigned)little_endian(header+8, 4, 0, true);
-        if (codec->version != SAVE_FORMAT && codec->version != SAVE_FORMAT_CURSOR
-            && codec->version != SAVE_FORMAT_ROSTER) result = SAVE_VERSION;
+        if (codec->version < SAVE_FORMAT || codec->version > SAVE_FORMAT_SENSES) result = SAVE_VERSION;
         else if (length && length <= MAX_PAYLOAD) {
             codec->bytes = malloc(length);
             if (!codec->bytes) result = SAVE_MEMORY;
@@ -1125,14 +1378,51 @@ static SaveResult read_payload(const char *directory, unsigned slot, SaveCodec *
     return result;
 }
 
-SaveSlot save_peek(const char *directory, unsigned slot) {
+static bool has_hand_effects(const Campaign *campaign) {
+    for (unsigned i=0; i<campaign_size(campaign); ++i)
+        if (hands_active(&campaign->party[i])) return true;
+    return false;
+}
+
+static bool has_exploration_effects(const SavedAdventure *state) {
+    for (unsigned i=0; i<campaign_size(&state->campaign); ++i)
+        if (senses_active(&state->campaign.party[i])) return true;
+    for (size_t i=0; i<state->world.count; ++i)
+        if (state->world.doors[i].seal_changed) return true;
+    return false;
+}
+
+/* Probe both layouts against the entire checksummed payload. A valid
+   prefix alone cannot distinguish them. Never guess on ambiguous data.
+   The caller still validates the decoded world before loading it. */
+static bool decode_payload(SaveCodec codec, unsigned levels, SavedAdventure *state) {
+    SaveCodec trial=codec;
+    adventure_fields(&codec,state,levels);
+    bool valid=!codec.failed && codec.offset==codec.size;
+    if (!shared_version(codec.version)) return valid;
+
+    SavedAdventure other={0};
+    trial.standalone=true;
+    adventure_fields(&trial,&other,levels);
+    bool standalone=!trial.failed && trial.offset==trial.size &&
+        (trial.version==SAVE_FORMAT_NOTES ? has_hand_effects(&other.campaign) : has_exploration_effects(&other));
+    if (standalone && !valid) {
+        save_free(state);
+        *state=other;
+    } else save_free(&other);
+    return valid!=standalone;
+}
+
+SaveSlot save_peek(const char *directory, unsigned slot, unsigned levels) {
     SaveSlot summary = {0};
     SaveCodec codec = {0};
     uint32_t fingerprint;
     summary.status = read_payload(directory, slot, &codec, &fingerprint);
     if (summary.status == SAVE_OK) {
         SavedAdventure state = {0};
-        prefix_fields(&codec, &state);
+        if (shared_version(codec.version))
+            codec.failed=!decode_payload(codec,levels,&state);
+        else prefix_fields(&codec, &state);
         unsigned count = campaign_size(&state.campaign);
         if (codec.failed || state.campaign.hour > 23 || state.level >= MAX_AREAS)
             summary.status = SAVE_CORRUPT;
@@ -1145,6 +1435,7 @@ SaveSlot save_peek(const char *directory, unsigned slot) {
             for (unsigned i = 0; i < count; ++i)
                 memcpy(summary.names[i], state.campaign.party[i].name, sizeof(summary.names[i]));
         }
+        save_free(&state);
         free(codec.bytes);
     }
     return summary;
@@ -1157,10 +1448,8 @@ SaveResult save_read(const char *directory, unsigned slot, GameData *game, Saved
     if (result != SAVE_OK) return result;
     SavedAdventure state = {0};
     if (game_fingerprint(game) != fingerprint) result = SAVE_DATA;
-    else {
-        adventure_fields(&codec, &state, game->levels.count);
-        if (codec.failed || codec.offset != codec.size || !validate(&state, game)) result = SAVE_INVALID;
-    }
+    else if (!decode_payload(codec,game->levels.count,&state) || !validate(&state,game))
+        result=SAVE_INVALID;
     free(codec.bytes);
     if (result == SAVE_OK) *out = state;
     else save_free(&state);
@@ -1192,9 +1481,14 @@ SaveResult save_write(const char *directory, unsigned slot, bool overwrite, Game
     if (!slot_path(directory, slot, path)) return SAVE_DIRECTORY;
     SaveResult status = file_status(path);
     if (status != SAVE_EMPTY && (status != SAVE_OCCUPIED || !overwrite)) return status;
-    unsigned version = state->campaign.cursor_item ? SAVE_FORMAT_CURSOR : SAVE_FORMAT;
-    if (state->campaign.departed_mask || campaign_size(&state->campaign) > CAMPAIGN_FOUNDERS)
-        version = SAVE_FORMAT_ROSTER;
+    /* Versions 8 and 9 each have two historical layouts. Always emit
+       the complete v11 schema, even when effects and notes are empty. */
+    const unsigned version = SAVE_FORMAT_SENSES;
+    for (unsigned i=0;state->npcs.areas && i<state->npcs.count;++i) {
+        const NpcArea *area=state->npcs.areas+i;
+        if (area->initialized && (area->count>MAX_ACTORS || (area->count && !area->actors))) return SAVE_INVALID;
+    }
+    if (state->world.count>MAX_DOORS || (state->world.count && !state->world.doors)) return SAVE_INVALID;
     SaveCodec codec = {.bytes = malloc(MAX_PAYLOAD), .size = MAX_PAYLOAD, .version = version};
     if (!codec.bytes) return SAVE_MEMORY;
     adventure_fields(&codec, state, game->levels.count);

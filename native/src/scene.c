@@ -1,4 +1,6 @@
 #include "scene.h"
+#include "campaign.h"
+#include "npc.h"
 #include "door_geometry.h"
 
 #include <math.h>
@@ -235,8 +237,13 @@ typedef struct {
     const GdSprite *original, *canopy;
     unsigned source_width, source_height;
     unsigned light_offset;
+    uint32_t aura;
+    unsigned phase;
     bool reverse;
-    double depth, lateral, anchor, texel_size;
+    float foliage;
+    int first, end;
+    uint16_t shades;
+    double depth, lateral, anchor, texel_size, width_scale, base;
 } Billboard;
 
 /* The DOS scaler subtracts 88/128 of the projected height from the
@@ -257,11 +264,10 @@ SceneSlope scene_slope(const SceneCamera *camera, double screen_y) {
     return (SceneSlope){cosine - up*sine, sine + up*cosine};
 }
 
-/* Standalone directional scenery. Multi-part groups (C+0x2b300), tree
-   pairs and animated definitions have separate pose/heading rules. */
+/* Tree pairs and animated definitions have separate pose/heading rules. */
 static bool directional_prop(const GameData *game, unsigned type) {
     const uint8_t *row = game->scenery + type*7;
-    return (type < 2 || type > 31) && (type < 60 || type > 67)
+    return (type < 60 || type > 67)
         && row[5] == 1 && (row[4] == 8 || row[4] == 16);
 }
 
@@ -273,11 +279,11 @@ static unsigned prop_frame(const GdPlacement *p, const SceneCamera *camera, unsi
     const double radians = 3.14159265358979323846/180;
     int yaw = (int)lround(remainder(camera->yaw, 360*radians)/radians);
     double c = cos(yaw*radians), s = sin(yaw*radians);
-    double x = p->x_fixed/65536.0-camera->x, y = p->y_fixed/65536.0-camera->y;
+    double x = (int32_t)p->x_fixed /65536.0-camera->x, y = (int32_t)p->y_fixed /65536.0-camera->y;
     double forward = x*c+y*s, lateral = y*c-x*s;
     int heading = yaw-270+45*(p->raw[10]&7);
     if (forward > 0) {
-        double offset = 175*lateral/(forward+0x3700/65536.0);
+        double offset = 175*lateral/(forward-camera->setback+0x3700/65536.0);
         /* Native pitch can expose the edge of a prop beyond the DOS field. */
         heading += (int)fmax(-128, fmin(127, offset))/8;
     }
@@ -285,14 +291,45 @@ static unsigned prop_frame(const GdPlacement *p, const SceneCamera *camera, unsi
     return directions == 16 ? (unsigned)(angle*10/225)%8 : (unsigned)angle/45;
 }
 
-bool scene_resource(const GameData *game, const GdPlacement *placement, const SceneCamera *camera,
+bool scene_resource(const GameData *game, const GdMap *map, unsigned index, const SceneCamera *camera,
                     unsigned *definition, unsigned *selected) {
+    if (index >= map->placement_count) return false;
+    const GdPlacement *placement = &map->placements[index];
     unsigned resource;
     if (!gd_placement_sprite(game, placement, definition, &resource)) return false;
+    if (game->game_id == GD_STONE) {
+        if (placement->kind==GD_PLACEMENT_AUXILIARY) {
+            const uint8_t *row=game->scenery+10*placement->type_id;
+            if (row[4]==8 || row[4]==16) {
+                double angle=atan2(camera->y-placement->y_fixed/65536.,
+                                   camera->x-placement->x_fixed/65536.);
+                resource+=((unsigned)lround(angle*4/3.141592653589793)+placement->raw[10])&7;
+            }
+        }
+        *selected = resource;
+        return resource<game->resources[3].count;
+    }
     if (placement->kind == GD_PLACEMENT_AUXILIARY && directional_prop(game, placement->type_id)) {
-        resource += prop_frame(placement, camera, game->scenery[placement->type_id*7+4]);
+        /* C+2b300..2b430 groups types 2..31 in triplets. The middle
+           and end pieces reuse the centre column and heading of the
+           leader. Keep each piece's own position, art and pick mask. */
+        unsigned type = placement->type_id;
+        const GdPlacement *leader = placement;
+        if (type >= 2 && type <= 31) {
+            unsigned first = type - (type-2)%3;
+            while (index && type != first) {
+                const GdPlacement *part = &map->placements[--index];
+                if (part->kind != GD_PLACEMENT_AUXILIARY || part->type_id < first
+                    || part->type_id > first+2) break;
+                if (part->type_id == first) {
+                    leader = part;
+                    break;
+                }
+            }
+        }
+        resource += prop_frame(leader, camera, game->scenery[type*7+4]);
     } else if (placement->kind == GD_PLACEMENT_AUXILIARY) {
-        double x = placement->x_fixed/65536.0, y = placement->y_fixed/65536.0;
+        double x = (int32_t)placement->x_fixed /65536.0, y = (int32_t)placement->y_fixed /65536.0;
         /* INIT byte 4 is the directional frame count. The placement byte starts at pose zero. */
         unsigned directions = game->scenery[placement->type_id*7+4];
         double pose = atan2(camera->y-y, camera->x-x)/6.283185307179586 - 0.25
@@ -317,6 +354,7 @@ static bool billboard_for(const Scene *scene, unsigned area, const SceneCamera *
                           GameData *game, const GdMap *map, unsigned index,
                           double dx, double dy, Billboard *bill) {
     double x, y, height, origin;
+    unsigned resource=0;
     *bill = (Billboard){0};
     if (index < scene->object_count) {
         const SceneObject *object = &scene->objects[index];
@@ -329,14 +367,15 @@ static bool billboard_for(const Scene *scene, unsigned area, const SceneCamera *
     } else {
         const GdPlacement *placement = &map->placements[index - scene->object_count];
         if (!placement->in_bounds || placement->hidden) return false;
-        x = placement->x_fixed / 65536.0;
-        y = placement->y_fixed / 65536.0;
+        x = (int32_t)placement->x_fixed / 65536.0;
+        y = (int32_t)placement->y_fixed / 65536.0;
+        if (game->game_id == GD_STONE && hypot(x-camera->x,y-camera->y)>11) return false;
         if ((x-camera->x)*dx+(y-camera->y)*dy <= 0.025) return false;
-        unsigned definition, resource;
-        if (!scene_resource(game, placement, camera, &definition, &resource)) return false;
-        if (placement->kind == GD_PLACEMENT_NPC)
+        unsigned definition;
+        if (!scene_resource(game, map, index - scene->object_count, camera, &definition, &resource)) return false;
+        if (game->game_id != GD_STONE && placement->kind == GD_PLACEMENT_NPC)
             bill->light_offset = gd_npc_light_offset(game, definition);
-        if (placement->kind == GD_PLACEMENT_AUXILIARY) {
+        if (game->game_id != GD_STONE && placement->kind == GD_PLACEMENT_AUXILIARY) {
             /* Keep chair fronts and table edges facing the same world direction
                as the selected DOS view in our opposite horizontal basis. */
             bill->reverse = directional_prop(game, definition);
@@ -348,7 +387,7 @@ static bool billboard_for(const Scene *scene, unsigned area, const SceneCamera *
         bill->original = gd_sprite(game, resource);
         if (!bill->original || !bill->original->has_pixels) return false;
         bill->source_width = bill->original->width;
-        bill->source_height = GD_SPRITE_ROWS;
+        bill->source_height = game->game_id == GD_STONE ? bill->original->rows : GD_SPRITE_ROWS;
         origin = bill->original->anchor_x;
         if (bill->reverse) origin = bill->source_width-origin;
         height = 1.5; /* Original 128-row canvas at the native wall height. */
@@ -356,8 +395,36 @@ static bool billboard_for(const Scene *scene, unsigned area, const SceneCamera *
     x -= camera->x; y -= camera->y;
     bill->depth = x*dx+y*dy;
     if (bill->depth <= 0.025) return false;
+    bill->width_scale=1;
+    if (game && game->game_id == GD_STONE && bill->original) {
+        const GdPlacement *p = &map->placements[index-scene->object_count];
+        unsigned foot = p->kind == GD_PLACEMENT_NPC ? 192 : 128;
+        height = bill->source_height / 256.0;
+        bill->base = foot / 256.0 - height;
+        bill->width_scale = 1.55;
+        if (p->kind==GD_PLACEMENT_AUXILIARY) {
+            /* INIT signed vertical displacement. A floor prop has
+               -64 (128 rows) or 0 (192 rows). All +191 props start
+               at row zero. Treat these as ceiling attachments. */
+            const uint8_t *row=game->scenery+10*p->type_id;
+            int lift=(int16_t)(row[8]+256*row[9]);
+            bill->base=(lift==191 ? 192 : 192+lift)/256.0-height;
+        }
+        bill->lateral = x*dy-y*dx;
+    } else if (camera->original_scale && bill->original) {
+        /* C+357df biases sprite depth. C+36cf1 selects a 4-row step
+           per eight height units, then removes one step in eight.
+           Each step spans four *columns* too (SINTAB +102h), unlike
+           a wall. Keep occlusion and reach at the actual actor plane. */
+        SceneSpriteScale canvas=scene_sprite_scale(bill->depth,resource);
+        if (!canvas.rows) return false;
+        double unit=bill->depth*height/350;
+        bill->base=camera->eye_height-(canvas.lift+canvas.rows/2+canvas.rows/8)*unit;
+        height=canvas.rows*unit;
+        bill->width_scale=2/1.5;
+        bill->lateral=(-x*dy+y*dx)*bill->depth/(bill->depth-0.125);
+    } else bill->lateral=-x*dy+y*dx;
     bill->texel_size = height / bill->source_height;
-    bill->lateral = -x*dy+y*dx;
     bill->anchor = origin;
     return true;
 }
@@ -375,11 +442,36 @@ static double screen_height(const SceneCamera *camera, const Billboard *bill, do
     return camera->height*0.5 - scene_vertical_focal(camera)*up/depth;
 }
 
+/* Use the occupied rows of the actual pose, including for low creatures.
+   A killing blow still has a contact point after the placement is hidden. */
+bool scene_impact(GameData *game, const GdPlacement *target, const SceneCamera *camera,
+                  double *x, double *y, double *scale) {
+    GdPlacement pose=*target;
+    pose.hidden=false;
+    GdMap map={.placements=&pose,.placement_count=1};
+    Billboard bill;
+    if (!billboard_for(&(Scene){0},0,camera,game,&map,0,cos(camera->yaw),sin(camera->yaw),&bill))
+        return false;
+    const GdSprite *sprite=bill.original;
+    unsigned first=0, end=sprite->width*GD_SPRITE_ROWS;
+    while (first<end && !sprite->texels[first]) ++first;
+    while (end>first && !sprite->texels[end-1]) --end;
+    if (first==end) return false;
+    /* Aim at the upper torso, one third down the occupied span. */
+    double row=(2*(first/sprite->width)+(end-1)/sprite->width+1)/3.;
+    *y=screen_height(camera,&bill,bill.base+(GD_SPRITE_ROWS-row)*bill.texel_size);
+    if (!isfinite(*y) || *y < -128 || *y > camera->height+128) return false;
+    double forward=scene_slope(camera,*y).forward;
+    *x=camera->width*.5+camera->focal*bill.lateral*forward/bill.depth;
+    *scale=fmin(1.25,fmax(.4,1.35/bill.depth))*camera->height/384.;
+    return *x>=-180 && *x<=camera->width+180;
+}
+
 static bool billboard_row(const SceneCamera *camera, const Billboard *bill, SceneSlope slope,
                           bool upper, BillboardRow *row) {
     if (slope.forward <= 0) return false;
     double distance = bill->depth / slope.forward;
-    double z = camera->eye_height + slope.rise*distance;
+    double z = camera->eye_height + slope.rise*distance - bill->base;
     double base_height = bill->source_height*bill->texel_size;
     const GdSprite *original = bill->original;
     double anchor = bill->anchor, texel_height = bill->texel_size;
@@ -395,8 +487,8 @@ static bool billboard_row(const SceneCamera *camera, const Billboard *bill, Scen
     double scale = camera->focal / distance;
     size_t first = (size_t)v*width;
     *row = (BillboardRow){
-        camera->width*0.5 + scale*(bill->lateral-anchor*bill->texel_size),
-        scale*bill->texel_size, width,
+        camera->width*0.5 + scale*(bill->lateral-anchor*bill->texel_size*bill->width_scale),
+        scale*bill->texel_size*bill->width_scale, width,
         original ? original->texels+first : NULL,
         original ? NULL : bill->authored->pixels+first, bill->reverse
     };
@@ -455,12 +547,161 @@ SceneHit scene_pick(const Scene *scene, unsigned area, const SceneCamera *camera
                          camera->width/2+0.5, camera->height/2+0.5);
 }
 
+typedef struct {
+    const Billboard *sorted;
+    unsigned count;
+    const SceneCamera *camera;
+    uint32_t *pixels;
+    size_t stride;
+    const SceneOccluder *walls;
+    const float *pitched_depth, *mist_edge;
+    const uint32_t *palette;
+    const uint32_t *tree_palette;
+    const unsigned char *parity;
+    float *surface_depth;
+} SceneFrame;
+
+/* Keep the original two integer truncations. Tree colour depends only
+   on the palette entry, so the first can be done once per frame. */
+static uint32_t tree_color(uint32_t color) {
+    return (((color & 0xff0000u)*122 + (color & 0xffu)*150) >> 8 & 0xff00ffu)
+         | (((color & 0xff00u)*150) >> 8 & 0xff00u);
+}
+
+static uint32_t blend_tree(uint32_t color, uint32_t back, unsigned alpha) {
+    unsigned rb = 0xff00ff, g = 0xff00;
+    return 0xff000000u | (((color & rb)*alpha + (back & rb)*(256-alpha)) >> 8 & rb)
+                       | (((color & g)*alpha + (back & g)*(256-alpha)) >> 8 & g);
+}
+
+/* Bound the projected scan to the opaque span, with a guard pixel at
+   both ends. The normal sampler still decides exact texel boundaries. */
+static void trim_tree(const BillboardRow *row, int *x0, int *x1) {
+    unsigned lo = 0, hi = row->width;
+    while (lo < hi && !billboard_texel(row, lo)) ++lo;
+    if (lo == hi) { *x1 = *x0; return; }
+    while (!billboard_texel(row, hi-1)) --hi;
+    *x0 = (int)fmax(*x0, floor(row->left+lo*row->step-0.5));
+    *x1 = (int)fmin(*x1, ceil(row->left+hi*row->step+0.5));
+}
+
+static uint32_t aura_mix(uint32_t color,uint32_t aura,unsigned weight) {
+    unsigned rb=((color&0xff00ff)*(256-weight)+(aura&0xff00ff)*weight)>>8;
+    unsigned g=((color&0xff00)*(256-weight)+(aura&0xff00)*weight)>>8;
+    return 0xff000000u|(rb&0xff00ff)|(g&0xff00);
+}
+
+static void draw_rows(const void *input, unsigned first, unsigned end) {
+    const SceneFrame *frame = input;
+    const SceneCamera *camera = frame->camera;
+    const SceneOccluder *walls = frame->walls;
+    const float *pitched_depth = frame->pitched_depth;
+    float *surface_depth = frame->surface_depth;
+    uint32_t *pixels = frame->pixels;
+    size_t stride = frame->stride;
+    /* The camera slope is shared by all layers crossing this scanline. */
+    SceneSlope slopes[16];
+    bool cache_slopes = end-first <= sizeof slopes/sizeof slopes[0];
+    if (cache_slopes)
+        for (unsigned y=first; y<end; ++y) slopes[y-first] = scene_slope(camera,y+0.5);
+    for (unsigned i = 0; i < frame->count; ++i) {
+        const Billboard *bill = &frame->sorted[i];
+        if (bill->first >= (int)end || bill->end <= (int)first) continue;
+        int y0 = bill->first > (int)first ? bill->first : (int)first;
+        int y1 = bill->end < (int)end ? bill->end : (int)end;
+        uint16_t shades = bill->shades;
+        const uint32_t *colors = bill->foliage ? frame->tree_palette : frame->palette;
+        unsigned near_alpha = (unsigned)(bill->foliage*240);
+        unsigned far_alpha = (unsigned)(bill->foliage*112);
+        uint16_t flipped = (uint16_t)((shades << 8) | (shades >> 8));
+        /* Upper draw precedes the base, including their transparent overlap. */
+        for (int upper = bill->canopy != NULL; upper >= 0; --upper)
+        for (int y = y0; y < y1; ++y) {
+            BillboardRow row;
+            SceneSlope slope = cache_slopes ? slopes[y-first] : scene_slope(camera,y+0.5);
+            if (!billboard_row(camera, bill, slope, upper, &row)) continue;
+            if (row.left >= camera->width || row.left+row.step*row.width <= 0) continue;
+            int halo=bill->aura==0x67caff ? 12 : bill->aura ? 6 : 0;
+            int x0 = (int)fmax(0, ceil(row.left-0.5)-halo);
+            int x1 = (int)fmin(camera->width, ceil(row.left+row.step*row.width-0.5)+halo);
+            if (bill->foliage) trim_tree(&row, &x0, &x1);
+            unsigned shift = ((y*256/camera->height) & 1)*8;
+            const float *edge = bill->foliage ? frame->mist_edge : NULL;
+            for (int x = x0; x < x1; ++x) {
+                double u = (x+0.5-row.left)/row.step;
+                unsigned texel=u>=0 && u<row.width ? billboard_texel(&row,(unsigned)u) : 0;
+                if (!texel && !halo) continue;
+                bool distant = edge && edge[x]>0 && bill->depth >= edge[x]-.001;
+                if (!distant && pitched_depth && bill->depth >= pitched_depth[(size_t)y*camera->width+x]) continue;
+                if (!distant && walls && bill->depth >= walls[x].depth && y >= walls[x].top && y < walls[x].bottom)
+                    continue;
+                if (!texel) {
+                    /* Let light spill past the silhouette without writing depth.
+                       Nearer sprites still overpaint it in the sorted pass. */
+                    for (int d=1;d<=halo;++d) {
+                        double left=u-d/row.step,right=u+d/row.step;
+                        if ((left>=0 && left<row.width && billboard_texel(&row,(unsigned)left))
+                            || (right>=0 && right<row.width && billboard_texel(&row,(unsigned)right))) {
+                            unsigned power=(unsigned)(halo+1-d)*10;
+                            uint32_t *p=pixels+y*stride+x;
+                            *p=aura_mix(*p,bill->aura,power);
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if (row.indices) {
+                    /* The SINTAB scaler subtracts both shade bytes from a duplicated
+                       index. Odd columns swap the pair before subtraction. */
+                    unsigned odd = frame->parity ? frame->parity[x] : (x*256/camera->width) & 1;
+                    unsigned pair = odd ? flipped : shades;
+                    uint16_t indices = (uint16_t)((texel & 255)*257-pair);
+                    unsigned face = texel >> 9;
+                    texel = colors[(indices >> shift) & 255];
+                    if (face) {
+                        unsigned gain = face==1 ? 320 : 204;
+                        uint32_t lit = 0xff000000u;
+                        for (unsigned b=0;b<=16;b+=8) {
+                            unsigned v = ((texel>>b)&255)*gain/256;
+                            lit |= (v>255?255:v)<<b;
+                        }
+                        texel=lit;
+                    }
+                }
+                /* Tint only the visible silhouette, after wall tests and
+                   before nearer billboards. No information through walls. */
+                if (bill->aura) {
+                    unsigned col=(unsigned)u;
+                    bool rim=!col || col+1>=row.width || !billboard_texel(&row,col-1)
+                        || !billboard_texel(&row,col+1);
+                    unsigned wave=(y+bill->phase)%64;
+                    unsigned weight=rim ? 226 : wave<6 ? 130 : 68;
+                    if (bill->aura==0xff8526) weight=rim ? 148 : 20+abs((int)(bill->phase%32)-16)*2;
+                    if (bill->aura==0x67caff) weight=rim ? 244 : wave<10 ? 200 : 121;
+                    texel=aura_mix(texel,bill->aura,weight);
+                }
+                if (bill->foliage) {
+                    texel = blend_tree(texel, pixels[y*stride+x], distant ? far_alpha : near_alpha);
+                }
+                pixels[y*stride+x] = texel;
+                if (surface_depth) surface_depth[(size_t)y*camera->width+x] = (float)bill->depth;
+            }
+        }
+    }
+}
+
 void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *camera,
                 uint32_t *pixels, size_t stride, const SceneOccluder *walls,
                 const float *pitched_depth, GameData *game, const GdMap *map, unsigned palette,
                 const uint16_t light[SCENE_LIGHT_MAX+1],
                 SceneWorkspace *workspace, float *surface_depth) {
     unsigned total = object_limit(scene, game, game && palette < game->palette_count ? map : NULL);
+    if (workspace && workspace->resolve && map && game && palette < game->palette_count)
+        total = scene->object_count + map->placement_count;
+    unsigned original_count = total;
+    if (workspace && workspace->grove) total += workspace->grove->placement_count;
+    unsigned missile_index=total;
+    if (workspace && workspace->missile) ++total;
     Billboard local[SCENE_MAX_OBJECTS];
     Billboard *sorted = local;
     if (total > SCENE_MAX_OBJECTS) {
@@ -480,7 +721,33 @@ void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *came
     double dx = cos(camera->yaw), dy = sin(camera->yaw);
     for (unsigned i = 0; i < total; ++i) {
         Billboard bill;
-        if (!billboard_for(scene, area, camera, game, map, i, dx, dy, &bill)) continue;
+        if (i == missile_index) {
+            GdMap flight={.placements=workspace->missile,.placement_count=1};
+            if (!billboard_for(scene,area,camera,game,&flight,scene->object_count,dx,dy,&bill)) continue;
+            bill.base+=.52;
+        } else if (i >= original_count) {
+            unsigned k = i-original_count;
+            const GdMap *grove = workspace->grove;
+            if (!billboard_for(scene,area,camera,game,grove,scene->object_count+k,dx,dy,&bill)) continue;
+            const GdPlacement *p=&grove->placements[k];
+            double range = hypot(bill.lateral,bill.depth);
+            if (range < 2.8 || range > 19) continue;
+            bill.foliage = (float)(fmin(1,(range-2.8)*.55)*fmin(1,(19-range)*.2));
+            if (!bill.foliage) continue;
+            bill.texel_size *= 1.05+(p->record_offset%165)*.01;
+        } else if (workspace && workspace->resolve && i >= scene->object_count) {
+            const GdPlacement *p=map->placements+i-scene->object_count;
+            if (p->hidden || !p->in_bounds) continue;
+            double x=p->x_fixed/65536.0-camera->x, y=p->y_fixed/65536.0-camera->y;
+            bill=(Billboard){.depth=x*dx+y*dy, .lateral=-x*dy+y*dx};
+            if (bill.depth<=0.05 || fabs(bill.lateral)>bill.depth*camera->width/(2*camera->focal)+3) continue;
+            if (workspace->reverse_lateral) bill.lateral=-bill.lateral;
+            bill.original=workspace->resolve(workspace->context,p,camera,&bill.source_height,
+                                             &bill.base,&bill.texel_size,&bill.width_scale);
+            if (!bill.original || !bill.original->has_pixels) continue;
+            bill.source_width=bill.original->width;
+            bill.anchor=bill.original->anchor_x;
+        } else if (!billboard_for(scene, area, camera, game, map, i, dx, dy, &bill)) continue;
         if (workspace && workspace->replacement && i>=scene->object_count
             && i-scene->object_count==workspace->placement && bill.original) {
             bill.original=workspace->replacement;
@@ -489,59 +756,46 @@ void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *came
             bill.anchor=bill.original->anchor_x;
             bill.texel_size/=3;
         }
+        if (workspace && i>=scene->object_count && i<original_count) {
+            const GdPlacement *p=map->placements+i-scene->object_count;
+            /* The pyre carries light (NPCS.DAT +1b). Keep its warm
+               edge behind the same occlusion tests as its sprite. */
+            if (workspace->enhanced_light && p->kind==GD_PLACEMENT_NPC && p->type_id==NPC_PYRE)
+                bill.aura=0xff8526;
+            if (workspace->sense_undead && p->kind==GD_PLACEMENT_NPC && p->type_id<34) {
+                const uint8_t *npc=campaign_npc(game,p->type_id);
+                /* C+2c724 tests bit zero of +31, including the exception
+                   to the ordinary undead classification for type 8. */
+                if (npc && !(npc[0x31]&1)) bill.aura=0x54ffbc;
+            }
+            if (workspace->sense_magic && p->kind==GD_PLACEMENT_OBJECT && campaign_magical_item(game,p->type_id))
+                bill.aura=0x67caff;
+            bill.phase=workspace->aura_phase;
+        }
+        double height = bill.source_height*bill.texel_size;
+        double top = screen_height(camera, &bill, bill.base+height*(bill.canopy ? 1+CANOPY_LIFT : 1));
+        double bottom = screen_height(camera, &bill, bill.base);
+        if (top >= camera->height || bottom <= 0) continue;
+        bill.first = (int)fmax(0, ceil(top-0.5));
+        bill.end = (int)fmin(camera->height, ceil(bottom-0.5));
+        bill.shades = billboard_light(&bill, light);
         unsigned j = count++;
         while (j && sorted[j-1].depth < bill.depth) { sorted[j] = sorted[j-1]; --j; }
         sorted[j] = bill;
     }
-    for (unsigned i = 0; i < count; ++i) {
-        const Billboard *bill = &sorted[i];
-        double height = bill->source_height*bill->texel_size;
-        double top = screen_height(camera, bill, height*(bill->canopy ? 1+CANOPY_LIFT : 1));
-        double bottom = screen_height(camera, bill, 0);
-        if (top >= camera->height || bottom <= 0) continue;
-        int y0 = (int)fmax(0, ceil(top-0.5));
-        int y1 = (int)fmin(camera->height, ceil(bottom-0.5));
-        uint16_t shades = billboard_light(bill, light);
-        uint16_t flipped = (uint16_t)((shades << 8) | (shades >> 8));
-        /* Upper draw precedes the base, including their transparent overlap. */
-        for (int upper = bill->canopy != NULL; upper >= 0; --upper)
-        for (int y = y0; y < y1; ++y) {
-            BillboardRow row;
-            if (!billboard_row(camera, bill, scene_slope(camera, y+0.5), upper, &row)) continue;
-            if (row.left >= camera->width || row.left+row.step*row.width <= 0) continue;
-            int x0 = (int)fmax(0, ceil(row.left-0.5));
-            int x1 = (int)fmin(camera->width, ceil(row.left+row.step*row.width-0.5));
-            unsigned shift = ((y*256/camera->height) & 1)*8;
-            for (int x = x0; x < x1; ++x) {
-                if (pitched_depth && bill->depth >= pitched_depth[(size_t)y*camera->width+x]) continue;
-                if (walls && bill->depth >= walls[x].depth && y >= walls[x].top && y < walls[x].bottom)
-                    continue;
-                double u = (x+0.5-row.left)/row.step;
-                if (u < 0 || u >= row.width) continue;
-                unsigned texel = billboard_texel(&row, (unsigned)u);
-                if (!texel) continue;
-                if (row.indices) {
-                    /* The SINTAB scaler subtracts both shade bytes from a duplicated
-                       index. Odd columns swap the pair before subtraction. */
-                    unsigned pair = ((x*256/camera->width) & 1) ? flipped : shades;
-                    uint16_t indices = (uint16_t)((texel & 255)*257-pair);
-                    unsigned face = texel >> 9;
-                    texel = game->palettes[palette][(indices >> shift) & 255];
-                    if (face) {
-                        unsigned gain = face==1 ? 320 : 204;
-                        uint32_t lit = 0xff000000u;
-                        for (unsigned b=0;b<=16;b+=8) {
-                            unsigned v = ((texel>>b)&255)*gain/256;
-                            lit |= (v>255?255:v)<<b;
-                        }
-                        texel=lit;
-                    }
-                }
-                pixels[y*stride+x] = texel;
-                if (surface_depth) surface_depth[(size_t)y*camera->width+x] = (float)bill->depth;
-            }
-        }
-    }
+    /* Resource resolution and sorting must finish before workers share the frame. */
+    const uint32_t *colors = game && palette < game->palette_count ? game->palettes[palette] : NULL;
+    uint32_t trees[256];
+    if (workspace && workspace->grove && colors)
+        for (unsigned i = 0; i < 256; ++i) trees[i] = tree_color(colors[i]);
+    unsigned char parity[1024];
+    if (camera->width <= sizeof parity)
+        for (unsigned x = 0; x < camera->width; ++x) parity[x] = (x*256/camera->width)&1;
+    SceneFrame frame = {sorted, count, camera, pixels, stride, walls, pitched_depth,
+        workspace ? workspace->mist_edge : NULL, colors, trees,
+        camera->width <= sizeof parity ? parity : NULL, surface_depth};
+    if (workspace && workspace->dispatch) workspace->dispatch(workspace->context, draw_rows, &frame);
+    else draw_rows(&frame, 0, camera->height);
     if (!workspace && sorted != local) free(sorted);
 }
 
@@ -552,3 +806,6 @@ void scene_draw(const Scene *scene, unsigned area, const SceneCamera *camera,
     scene_draw_frame(scene,area,camera,pixels,stride,walls,pitched_depth,game,map,palette,light,NULL,NULL);
 }
 
+#ifdef MIST_METAL
+#include "pack_sprites.h"
+#endif

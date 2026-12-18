@@ -14,8 +14,28 @@ enum { PARTY_CLASSES = 3, PARTY_HANDS = 2, ATTACK_AUTO = -1 };
 enum { STRENGTH, DEXTERITY, CONSTITUTION, INTELLIGENCE, WISDOM, CHARISMA, ATTRIBUTES };
 enum { SPELL_TIERS = 8, SPELLS_PER_TIER = 10, SPELLS_PER_BOOK = SPELL_TIERS*SPELLS_PER_TIER };
 enum { SPELL_MAGE, SPELL_PRIEST, SPELL_BOOKS };
-enum { SPELL_ARMOR = 0, SPELL_MAGIC_MISSILE = 5, SPELL_BLUR = 11, SPELL_IMPROVED_IDENTIFY = 12,
-       SPELL_CURE_LIGHT = 81,
+enum { SPELL_DETECT_UNDEAD=3, SPELL_LIGHT=4, SPELL_KNOCK=13, SPELL_WIZARD_LOCK=14,
+       SPELL_INVISIBILITY=27, SPELL_SCRYING=30, SPELL_EYE=33, SPELL_TRUE_SEEING=54,
+       SPELL_DETECT_MAGIC=83, SPELL_PRIEST_LIGHT=85 };
+typedef enum { MAGE_LIGHT, PRIEST_LIGHT, SENSE_UNDEAD, SENSE_MAGIC, TRUE_SIGHT, SENSE_COUNT } Sense;
+enum { SPELL_CHILL=2, SPELL_VAMPIRIC=29, SPELL_ICE_STORM=31, SPELL_CLAWS=50, SPELL_DEATH=51, SPELL_LICH=52,
+       SPELL_CAUSE_LIGHT=82, SPELL_MAGICAL_STONE=86, SPELL_FLAME_BLADE=91, SPELL_DRAW_STR=94, SPELL_DRAW_DEX=95,
+       SPELL_CAUSE_SERIOUS=111, SPELL_CAUSE_CRITICAL=121, SPELL_HARM=131 };
+enum { ROD_OF_SMITING = 74 };
+enum { HAND_CHILL=126, HAND_VAMPIRIC, HAND_CLAWS, HAND_LIGHT, HAND_SERIOUS, HAND_CRITICAL,
+       HAND_HARM, HAND_FLAME, HAND_LICH, MAGIC_STONE=165 };
+enum { SPELL_ARMOR = 0, SPELL_BURNING_HANDS = 1, SPELL_MAGIC_MISSILE = 5, SPELL_SHIELD = 6, SPELL_SCORCHER = 10,
+       SPELL_BLUR = 11, SPELL_IMPROVED_IDENTIFY = 12, SPELL_ICE_KNIFE = 15, SPELL_FIREBALL = 21,
+       SPELL_FLAME_ARROW = 22, SPELL_HASTE = 23, SPELL_SLOW = 24, SPELL_HOLD_PERSON = 25, SPELL_HOLD_UNDEAD = 26,
+       SPELL_LIGHTNING = 28, SPELL_STONESKIN = 32, SPELL_HOLD_MONSTER = 41,
+       SPELL_DRAGON_SCALES = 55, SPELL_PRIEST_HOLD = 92, SPELL_CONE_COLD = 40,
+       SPELL_FREEZING_SPHERE = 53, SPELL_FLAME_STRIKE = 122,
+       SPELL_DISPEL = 20, SPELL_BLESS = 80, SPELL_HIDE_UNDEAD = 84,
+       SPELL_LAY_HANDS = 87, SPELL_TURN = 88, SPELL_AID = 90,
+       SPELL_PRIEST_DISPEL = 101, SPELL_PRAYER = 103, SPELL_FORTIFY = 112,
+       SPELL_CURE_LIGHT = 81, SPELL_SLOW_POISON = 93, SPELL_CURE_DISEASE = 100,
+       SPELL_NEGATIVE_PLANE = 102, SPELL_REMOVE_PARALYSIS = 104, SPELL_NEUTRALIZE_POISON = 113,
+       SPELL_RAISE_DEAD = 123,
        SPELL_CURE_SERIOUS = 110, SPELL_CURE_CRITICAL = 120, SPELL_HEAL = 130 };
 enum { CREATION_RACES = 6, CREATION_ALIGNMENTS = 6, CREATION_FACES = 17, PORTRAIT_SEX_STRIDE = 23 };
 typedef enum {
@@ -32,6 +52,12 @@ typedef struct {
 } AreaArrival;
 
 typedef struct {
+    uint64_t bless_until, aid_until, prayer_until, hidden_until;
+    unsigned aid_hp;
+    bool fortified;
+} DivineState;
+
+typedef struct {
     char name[17];
     int hp, max_hp;
     int portrait_offset; /* Relative to the original RES1 portrait group, or -1. */
@@ -42,12 +68,26 @@ typedef struct {
     uint32_t experience[PARTY_CLASSES];
     uint64_t hand_ready[PARTY_HANDS];
     uint8_t spellbook[SPELL_BOOKS][SPELLS_PER_BOOK]; /* Ready high nibble, planned low nibble. */
-    unsigned spell_armor;
-    uint64_t blur_until;
+    unsigned spell_armor, stoneskin;
+    DivineState divine;
+    uint64_t sense_until[SENSE_COUNT];
+    bool invisible; /* C+a88b sets the flag on the caster. */
+    uint64_t magic_until[PARTY_HANDS], draw_until[2], drain_until;
+    unsigned draw_bonus[2], drain_hp;
+    uint64_t shield_until, scales_until;
+    uint64_t blur_until, slow_poison_until, haste_until;
+    unsigned conditions;
+    bool negative_plane, drained_fatal;
     int base_armor_class;
     uint32_t identified;
     int16_t inventory[CAMPAIGN_SLOTS];
 } CampaignMember;
+
+enum { DISEASED = 0x400, POISONED = 0x800, PARALYZED = 0x1000 };
+static inline bool campaign_can_act(const CampaignMember *pc) {
+    return pc->hp > 0 && !(pc->conditions & PARALYZED);
+}
+bool campaign_spell_target(const CampaignMember *pc, unsigned spell);
 
 typedef struct {
     uint32_t x_fixed, y_fixed;
@@ -78,6 +118,7 @@ typedef struct {
     unsigned loot;
     unsigned hour;
     double hour_elapsed;
+    uint8_t quiver_spent[64]; /* Other stock container groups, indexed by OBJECTS.DAT +31. */
     bool camp_contents_available;
     int16_t camp_contents[CAMP_CONTAINERS][CAMP_CONTAINER_SLOTS];
 } Campaign;
@@ -115,7 +156,7 @@ typedef enum { ATTACK_UNUSABLE, ATTACK_RECOVERING, ATTACK_MISS, ATTACK_HIT } Cam
 typedef struct {
     CampaignAttackStatus status;
     unsigned member, hand;
-    int damage;
+    int damage, item;
 } CampaignAttack;
 
 typedef enum {
@@ -123,7 +164,17 @@ typedef enum {
 } CampaignCast;
 
 typedef struct {
+    int roll;
+    unsigned level, remaining;
+    unsigned extra[5];
+} TurnAttempt;
+typedef enum { TURN_RESISTED, TURN_FLEE, TURN_DESTROY } TurnResult;
+
+typedef struct {
     int amount;
+    TurnAttempt turn;
+    unsigned hold_updates;
+    int area_roll; /* Shared by the cells of a ray or fan, even if the primary target resists. */
     bool immune;
 } SpellResult;
 
@@ -179,6 +230,8 @@ unsigned campaign_hand_mask(const GameData *game, const CampaignMember *member);
 int campaign_armor_class(const GameData *game, const CampaignMember *member);
 bool campaign_belt_container(unsigned type);
 bool campaign_item_movable(int type);
+/* C+11810..11822. Ground pickup and book learning share the same item range. */
+static inline bool campaign_mage_scroll(int type) { return type>=167 && type<=201; }
 unsigned campaign_item_icon(const uint8_t *definition);
 int campaign_camp_container(const Campaign *campaign, const GameData *game, unsigned container);
 bool campaign_ready(const Campaign *campaign);
@@ -189,6 +242,7 @@ unsigned campaign_thac0(const CampaignMember *member);
 int campaign_strength_attack(const GameData *game, const CampaignMember *member);
 int campaign_strength_damage(const GameData *game, const CampaignMember *member);
 uint32_t campaign_next_level_xp(const GameData *game, const CampaignMember *member, unsigned class_slot);
+unsigned campaign_share_experience(Campaign *campaign, const GameData *game, unsigned reward);
 unsigned campaign_award_experience(Campaign *campaign, const GameData *game, unsigned type);
 unsigned campaign_save_target(const GameData *game, const CampaignMember *member, CampaignSave kind);
 bool campaign_swap_slots(Campaign *campaign, unsigned first, unsigned second);
@@ -196,6 +250,8 @@ void campaign_swap_members(Campaign *campaign);
 void campaign_advance_combat(Campaign *campaign, double elapsed);
 CampaignHand campaign_hand(const GameData *game, const CampaignMember *member, unsigned hand);
 int campaign_target(Campaign *campaign, bool indoor, unsigned sector);
+int campaign_strike_effects(Campaign *campaign, const GameData *game, int type, bool indoor,
+                            unsigned sector, bool slowed, int *reflected);
 int campaign_strike_at(Campaign *campaign, const GameData *game, int type, bool indoor, unsigned sector);
 CampaignAttack campaign_attack_from(Campaign *campaign, const GameData *game, unsigned type, int hand, bool indoor);
 bool campaign_attack_ready(const Campaign *campaign, const GameData *game);
@@ -211,12 +267,34 @@ const uint8_t *campaign_item(const GameData *game, unsigned type);
 void campaign_item_name(const GameData *game, unsigned type, char name[41]);
 unsigned campaign_spell_slots(const GameData *game, const CampaignMember *member, unsigned book, unsigned tier);
 unsigned campaign_spell_planned(const GameData *game, const CampaignMember *member, unsigned book, unsigned tier);
+int campaign_missile_kind(unsigned spell);
+bool campaign_class_power(unsigned spell);
+int campaign_spell_item(unsigned spell);
+bool campaign_magical_item(const GameData *game,int id);
+bool campaign_senses(const Campaign *party,Sense sense);
+bool campaign_invisible(const Campaign *party);
+void campaign_reveal(Campaign *party);
+bool campaign_self_spell(unsigned spell);
+bool campaign_hidden_from(const CampaignMember *member,const uint8_t *npc);
+TurnResult campaign_turn_target(Campaign *party,const GameData *game,TurnAttempt *turn,unsigned type);
+bool campaign_control_spell(unsigned spell);
+bool campaign_aimed_spell(unsigned spell);
 bool campaign_spell_supported(unsigned spell);
 bool campaign_plan_spell(const GameData *game, CampaignMember *member, unsigned spell, int change);
 CampaignCast campaign_spell_status(const GameData *game, const Campaign *campaign, unsigned caster, unsigned spell);
 CampaignCast campaign_cast_spell(Campaign *campaign, const GameData *game, unsigned caster,
                                  unsigned spell, int target, SpellResult *result);
+/* Days of natural healing needed by the most injured living party member. */
+unsigned campaign_recovery_days(const Campaign *campaign);
 unsigned campaign_spell_rest_minutes(const Campaign *campaign);
+enum { CAMPAIGN_DAY_MINUTES = 24*60 };
 unsigned campaign_rest_spells(Campaign *campaign, unsigned minutes);
+typedef struct {
+    unsigned elapsed, mage_end, prayer[PARTY_CAPACITY], casts;
+    bool active;
+} CampRest;
+void campaign_camp_begin(Campaign *campaign, CampRest *rest);
+void campaign_camp_step(Campaign *campaign, CampRest *rest);
+unsigned campaign_end_rest(Campaign *campaign, unsigned minutes, bool automated);
 
 #endif
