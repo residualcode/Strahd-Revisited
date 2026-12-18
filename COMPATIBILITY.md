@@ -1,9 +1,25 @@
-## Known limitations
+# Compatibility and known limitations
 
-- Strahd wildlife animates in place. Movement and disappearance remain approximate. Furniture changes between discrete viewing angles. The experimental Metal forest renderer is disabled.
-- Stone Prophet implements both endings and exercises them with test fixtures. A legitimate campaign victory remains unverified.
-- Menzoberranzan has reached both ending films in native testing. Complete DOS parity remains unverified.
-- Both experimental games lack parts of Strahd's interface and Escape menu.
-- Floor-item coverage outside the tested areas is incomplete. Some props are scenery.
+See [original game files](INSTALL.md#original-game-files) for supported editions and [release notes](RELEASE-NOTES.md#downloads) for platform testing.
 
-See [installation](INSTALL.md) for original file requirements.
+## Strahd’s Possession
+
+**Primary supported adventure.** Quick Start and created parties have reached the credits in both Classic and Enhanced.
+
+- Bats, rats and other wildlife animate in place. Movement and disappearance remain approximate.
+- Furniture changes between discrete viewing angles. The experimental Metal forest renderer is disabled.
+- Floor-item testing has covered Svalich Woods and the room below the hatch. Coverage elsewhere is incomplete. Some props are scenery. See [pickup controls](INSTALL.md#pick-up-floor-items).
+
+## Experimental adventures
+
+Both games lack some of Strahd’s interface and Escape-menu options. Each has [one quick-save](INSTALL.md#settings-and-saves).
+
+### Stone Prophet
+
+Both endings are implemented and pass controlled fixture tests. Victory through a normal campaign remains unverified.
+
+### Menzoberranzan
+
+Native play has reached both ending films. Complete DOS parity remains unverified, particularly combat timing after reload, companion abilities and spell defenses.
+
+[Report a problem](CONTRIBUTING.md)

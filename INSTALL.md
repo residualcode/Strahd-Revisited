@@ -1,107 +1,96 @@
-# Installation
+# Installation and controls
 
-## Apple silicon
+[Original game files](#original-game-files) · [Saves](#settings-and-saves) · [Roland music](#optional-roland-music) · [Strahd controls](#strahd-controls) · [Spellcasting](#prepare-and-cast-a-spell) · [Floor items](#pick-up-floor-items)
 
-MistEngine v0.3.0-alpha | The Three Adventures
+## First launch
 
-Extract the entire ZIP. Open MistEngine.app on Apple silicon running
-macOS 27 or later. This ad hoc signed build is not notarized. Verify the
-archive SHA-256 before launch.
-Choose a game in Setup. Select its installed DOS folder, check files, pick
-Classic or Enhanced and continue. See GAME-FILES.txt for edition and CD
-requirements. Each game needs its own files. No games or ROMs are included.
+1. Download the [player ZIP and its checksum](RELEASE-NOTES.md#downloads) for your platform. You need a supported DOS installation of each adventure you want to play. No game data or ROMs are bundled.
+2. Compare the ZIP’s SHA-256 with the value in its matching `.sha256` file. Use `shasum -a 256 FILE.zip` in Terminal on macOS or `Get-FileHash FILE.zip -Algorithm SHA256` in Windows PowerShell, replacing `FILE.zip` with the downloaded filename. Stop if the values differ.
+3. Extract the entire archive and launch the application as described below.
+4. In **Setup**, choose your adventure, select the folder containing its [original files](#original-game-files) and check the files. Choose **Classic** or **Enhanced** and continue. Try **Quick Start** for your first Strahd party.
 
-Strahd's Possession is the primary game. For a first run choose Quick Start.
-Use the game's save menu for native slots. In Stone Prophet and
-Menzoberranzan, press F5 to save and F9 to restore during play. Each of
-these experimental games has one quick-save file. Back up saves first.
+### Apple silicon
 
-Settings and saves are kept under ~/Library/Application Support/MistEngine/0.3,
-in strahd, stone and men subfolders, each with Settings and Saves.
-To use another writable folder, pass --engine-root PATH before other
-arguments. Previous banks are never imported automatically.
+Open `MistEngine.app` on macOS 27 or later. The app is ad hoc signed and unnotarized.
 
-Strahd defaults to AdLib. For optional MT-32 or CM-32L, choose the device,
-your own ROM folder and a trusted matching Munt library in Setup.
-Read LICENSE.txt and THIRD-PARTY-NOTICES.txt before redistribution.
+### Windows x64
 
-## Windows x64
+Run `Play.cmd` and keep `SDL3.dll` beside `MistEngine.exe`. See the [release notes](RELEASE-NOTES.md) for native testing status.
 
-MistEngine v0.3.0-alpha | The Three Adventures
+## Settings and saves
 
-Extract the entire ZIP. Run Play.cmd on Windows x64.
-Keep SDL3.dll next to MistEngine.exe.
-Choose a game in Setup. Select its installed DOS folder, check files, pick
-Classic or Enhanced and continue. See GAME-FILES.txt for edition and CD
-requirements. Each game needs its own files. No games or ROMs are included.
+**Back up saves before testing.** In Strahd, use the save menu for native slots. In Stone Prophet and Menzoberranzan, **F5** writes the game’s single quick-save file and **F9** restores it. Saving again replaces that game’s quick-save.
 
-Strahd's Possession is the primary game. For a first run choose Quick Start.
-Use the game's save menu for native slots. In Stone Prophet and
-Menzoberranzan, press F5 to save and F9 to restore during play. Each of
-these experimental games has one quick-save file. Back up saves first.
+| System | Default location |
+| --- | --- |
+| macOS | `~/Library/Application Support/MistEngine/0.3` |
+| Windows | `%APPDATA%\MistEngine\0.3` |
 
-Settings and saves are kept under %APPDATA%\MistEngine\0.3,
-in strahd, stone and men subfolders, each with Settings and Saves.
-To use another writable folder, pass --engine-root PATH before other
-arguments. Previous banks are never imported automatically.
-
-Strahd defaults to AdLib. For optional MT-32 or CM-32L, choose the device,
-your own ROM folder and a trusted matching Munt library in Setup.
-Read LICENSE.txt and THIRD-PARTY-NOTICES.txt before redistribution.
+Each root contains `strahd`, `stone` and `men` folders with individual `Settings` and `Saves` directories. To use another writable folder, pass `--engine-root PATH` before other arguments. Older save banks are never imported automatically.
 
 ## Original game files
 
-Strahd original DOS files
-=======================
+### Strahd original DOS files
+
 Use a full installation of Ravenloft: Strahd's Possession. Preserve names,
 case and subfolders. Point Setup at the directory containing these files.
 
-  COLORS       INIT         LEVELS.DAT   NPCS.DAT   OBJECTS.DAT
-  T            SAMPLE.AD    RES0         RES1       RES2
-  RES3         RES4         RES5         RES6       RES7       RES8
+```text
+COLORS       INIT         LEVELS.DAT   NPCS.DAT   OBJECTS.DAT
+T            SAMPLE.AD    RES0         RES1       RES2
+RES3         RES4         RES5         RES6       RES7       RES8
+```
 
 The following three files must match exactly, even with AdLib selected.
 They supply compatibility data. MistEngine reads them without running DOS
 code. Keep them together in the game folder or select their directory under
 Advanced Options. The identifiers below are SHA-256 digests.
 
-  CODE.1       277787 bytes
-  fd9b709ceee190e6a70870f9012ebea3bc437cae6bc74e0150d6f922fa750fed
-  CODE.2       558689 bytes
-  853e0a4dfcabebcfeecb975cf2a92b92eb4d94806d835ad30a0bab3e265bd314
-  A32MT32.DLL   14336 bytes
-  c783b293f1664c248505c6bb0591acb9874cbdfaa55e9086a6abdc313820daf0
+```text
+CODE.1       277787 bytes
+fd9b709ceee190e6a70870f9012ebea3bc437cae6bc74e0150d6f922fa750fed
+CODE.2       558689 bytes
+853e0a4dfcabebcfeecb975cf2a92b92eb4d94806d835ad30a0bab3e265bd314
+A32MT32.DLL   14336 bytes
+c783b293f1664c248505c6bb0591acb9874cbdfaa55e9086a6abdc313820daf0
+```
 
 To compare your files, run this in their directory in PowerShell.
 
-  Get-FileHash CODE.1,CODE.2,A32MT32.DLL -Algorithm SHA256
+```powershell
+Get-FileHash CODE.1,CODE.2,A32MT32.DLL -Algorithm SHA256
+```
 
-Quick Start
------------
+#### Quick Start
+
 Keep the original, unplayed party and opening level in the game directory.
 
-  SAVE01/SAVE.DAT
-  SAVE01/LEV022.DAT
+```text
+SAVE01/SAVE.DAT
+SAVE01/LEV022.DAT
+```
 
 An overwritten DOS save may pass the presence check and still fail to load.
 Keep personal saves separate.
 
-CD media
---------
+#### CD media
+
 Supply the original disc image as RLOFT.ISO or cd/RLOFT.ISO, relative to the
 game directory. Alternatively put the following loose CD files directly in
 that directory for dialogue, speech and movies.
 
-  RES9        RES10
-  CINE00.ANM  CINE01.ANM  CINE02.ANM  CINE03.ANM  CINE04.ANM
-  CINE05.ANM  CINE06.ANM  CINE07.ANM  CINE08.ANM  CINE09.ANM
-  CINE10.ANM  CINE11.ANM  CINE12.ANM
+```text
+RES9        RES10
+CINE00.ANM  CINE01.ANM  CINE02.ANM  CINE03.ANM  CINE04.ANM
+CINE05.ANM  CINE06.ANM  CINE07.ANM  CINE08.ANM  CINE09.ANM
+CINE10.ANM  CINE11.ANM  CINE12.ANM
+```
 
 Loose files take priority. Setup probes RES9, RES10, CINE00.ANM and
 CINE12.ANM. A positive indicator does not validate every movie.
 
-Optional Roland music
----------------------
+#### Optional Roland music
+
 AdLib uses SAMPLE.AD and needs no additional software. For MT-32 or CM-32L
 provide a trusted platform-specific build of Munt libmt32emu 2.x with C API version
 2.8.6 or newer, its dependencies and your own matching control and PCM ROMs.
@@ -115,16 +104,51 @@ For CM-32L the matching MT base PCM plus CM extension can be used.
 CM-32LN and Sound Canvas are not supported options. Choose AdLib if the
 library or ROMs cannot be validated.
 
-Stone Prophet (experimental)
-----------------------------
-Use a full installation with the original gog.game CD image in the
+### Stone Prophet (experimental)
+
+Use a full installation with the original `gog.game` CD image in the
 selected directory. Preserve the installed archives and CODE.2. The
 supported CODE.2 SHA-256 is
-00e225ec8f141a8fdb72ff0547fe93b2ea3aabdb4ec3b59d9261a5268de9203e
+`00e225ec8f141a8fdb72ff0547fe93b2ea3aabdb4ec3b59d9261a5268de9203e`
 
-Menzoberranzan (experimental)
------------------------------
+### Menzoberranzan (experimental)
+
 Keep the installed files, including INIT, CODE.1, CODE.2 and SAVE01, with
-the original game.gog CD image. Preserve the original filename case.
+the original `game.gog` CD image. Preserve the original filename case.
 The two experimental games use different disc filenames and archives.
-Choose the folder containing the installation, not the image itself.
+Choose the folder containing the installation.
+
+## Strahd controls
+
+**Classic** uses the original-style 4:3 interface. **Enhanced** adds widescreen and mouselook. Press **F8** to switch profiles. Use **P** to pause in Classic or **Esc** in Enhanced.
+
+| Action | Controls |
+| --- | --- |
+| Move and strafe | **W / S** and **A / D** |
+| Interact with a nearby door | **E** |
+| Open inventory | **I** |
+| Attack with the right or left hand | **Z / X** |
+| Open save or load slots | **F5 / F9** |
+| Toggle sound effects or music | **F6 / F7** |
+| Show help | **F1** |
+
+### Prepare and cast a spell
+
+1. Press **B** for the spellbook. Select a party member with the number keys. In the Quick Start party, **1** selects the mage and **2** the cleric.
+2. Use **←** and **→** to change tiers. Click **+** on the spell’s row to plan a copy. Use **−** to remove a planned copy.
+3. Press **R** somewhere safe to rest. Check the **Ready** count. If rest is interrupted, move away from enemies and try again.
+4. When a copy is ready and the casting delay has passed, click the spell name or **Cast**.
+5. For **Cure Light Wounds** or **Armor**, click a party member’s name or press their number. For **Magic Missile**, click a visible enemy in Classic. In Enhanced, click inside the view to capture the mouse if needed, aim the crosshair at the enemy and left-click. **Esc** cancels targeting.
+
+### Pick up floor items
+
+| Mode | Action |
+| --- | --- |
+| Classic | Click the item, then click a character portrait with space in the pack. |
+| Enhanced | Capture the mouse, look down, center the crosshair on the item and left-click or press **F**. |
+
+If an item falls below the view, step back and adjust your angle. **G** switches between grid and smooth movement. **Tab** toggles mouse capture.
+
+## Redistribution
+
+Read `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` in the package before redistribution. See the [license](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md) in this repository.

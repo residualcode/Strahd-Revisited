@@ -1,15 +1,27 @@
 # MistEngine v0.3.0-alpha · The Three Adventures
 
-The shared Setup screen selects one of three adventures and validates its original files. Each game has independent preferences and saves.
+This alpha brings three adventures together in a single application. **Strahd’s Possession** is the primary supported game. **Stone Prophet** and **Menzoberranzan** are experimental.
 
-Strahd includes the complete route through credits in Classic and Enhanced, optimized rendering with software fallback, restored ambient animation and aligned multipart scenery. Enhanced dialogue uses a clearer serif face. Classic retains the original lettering.
+[What changed](CHANGELOG.md#v030-alpha--the-three-adventures) · [Known limitations](COMPATIBILITY.md) · [All releases](https://github.com/residualcode/Strahd-Revisited/releases)
 
-Strahd now accepts loose inventory objects in Svalich Woods and the room below the hatch. Pickup distance, collision and quest requirements are unchanged.
+## Downloads
 
-## Known limitations
+| Package | Download | Verify | Status |
+| --- | --- | --- |
+| macOS 27+ · Apple silicon | [ARM64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-alpha/MistEngine-v0.3.0-alpha-macos-arm64.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-alpha/MistEngine-v0.3.0-alpha-macos-arm64.zip.sha256) | All three games launched natively. The app is ad hoc signed and unnotarized. |
+| Windows · 64-bit | [x64 ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-alpha/MistEngine-v0.3.0-alpha-windows-x64.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-alpha/MistEngine-v0.3.0-alpha-windows-x64.zip.sha256) | Cross-compiled and linked. Package checks passed. Native Windows execution remains unverified. |
+| Source for both builds | [Source ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-alpha/MistEngine-v0.3.0-alpha-source.zip) | [SHA-256](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-alpha/MistEngine-v0.3.0-alpha-source.zip.sha256) | [Build instructions](native/BUILDING.md) · [Matching tag](https://github.com/residualcode/Strahd-Revisited/tree/v0.3.0-alpha) |
 
-- Strahd wildlife animates in place. Movement and disappearance remain approximate. Furniture changes between discrete viewing angles. The experimental Metal forest renderer is disabled.
-- Stone Prophet implements both endings and exercises them with test fixtures. A legitimate campaign victory remains unverified.
-- Menzoberranzan has reached both ending films in native testing. Complete DOS parity remains unverified.
-- Both experimental games lack parts of Strahd's interface and Escape menu.
-- Floor-item coverage outside the tested areas is incomplete. Some props are scenery.
+The player archives include runtime dependencies. Supply your own DOS installation for each game. Game files, disc images and Roland ROMs are excluded.
+
+## Before playing
+
+1. [Verify and extract the archive](INSTALL.md#first-launch), then select the game and its installed folder in Setup.
+2. [Back up your saves](INSTALL.md#settings-and-saves). Older banks are never imported automatically. Each experimental game has a single quick-save.
+3. For Strahd, see [controls](INSTALL.md#strahd-controls), [spellcasting](INSTALL.md#prepare-and-cast-a-spell) and [item pickup](INSTALL.md#pick-up-floor-items). AdLib is the default. [Roland playback](INSTALL.md#optional-roland-music) requires your own matching ROMs and a compatible Munt library.
+
+## Source and notices
+
+The [v0.3.0-alpha source revision](https://github.com/residualcode/Strahd-Revisited/commit/f97cdbaec863f9ebc7509f9053f47a4402102db0) corresponds to the tagged release. Use the source ZIP above for the published checksum.
+
+[License](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md) · [Report a problem](CONTRIBUTING.md)
