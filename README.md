@@ -15,6 +15,15 @@
 
 Explore the forests of Barovia, cross the sands of Har’Akir or venture into the Underdark. **MistEngine** runs three first-person DOS role-playing games in one native application for macOS and Windows.
 
+[![Mist between the trees in Svalich Woods, with the Enhanced party interface.](docs/images/screenshots/v0.3.0-alpha/svalich-woods.png)](docs/images/screenshots/v0.3.0-alpha/svalich-woods.png)
+
+<details>
+<summary>Strahd’s Possession · Svalich Woods · Enhanced graphics settings</summary>
+
+Captured with v0.3.0-alpha using Arcade CRT, deep vignette, high dynamic lighting, high atmospheric fog, high volumetric light and fog, voxel models and enhanced sky. The engine exports this frame before display scaling. GPU-accelerated display was verified separately on macOS.
+
+</details>
+
 Our goal is to keep the original art, music and rules at the heart of each adventure while making it comfortable to play on a modern computer. Choose **Classic** for the original-style 4:3 view or **Enhanced** for a modern presentation. In Strahd, Enhanced adds widescreen, mouse look and clearer dialogue text.
 
 <a id="start-here"></a>
