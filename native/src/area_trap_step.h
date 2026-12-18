@@ -20,7 +20,8 @@ static void area_trap_party(App *a) {
         campaign_hurt_member(member, damage);
         if (a->developer && a->god) member->hp = hp;
     }
-    say(a, campaign_party_alive(party) ? (a->level == 29 ? "THE PARTY IS HIT" : "THE TRAP STRIKES THE PARTY")
+    if (a->level==29 && a->profile==PROFILE_ENHANCED) a->enemy_fx=(SpellFx){SPELL_FIREBALL,0,0,.48,false};
+    say(a, campaign_party_alive(party) ? (a->level == 29 ? "FIREBALL HITS THE PARTY" : "THE TRAP STRIKES THE PARTY")
                                        : "PARTY DEFEATED. RESTART THE CAMPAIGN");
 }
 
@@ -50,27 +51,28 @@ static bool area_trap_actors(App *a, double x, double y) {
 static void area_trap_step(App *a) {
     AreaTrap *trap = &a->trap;
     if (!area_trap_active(trap)) return;
-    if ((a->level != 6 && a->level != 29) || !a->campaign.active || !campaign_party_alive(&a->campaign)) {
+    if ((a->level != 0 && a->level != 6 && a->level != 29) || !a->campaign.active || !campaign_party_alive(&a->campaign)) {
         area_trap_clear(trap);
         return;
     }
     /* C+0x1bfda and C+0x22e90, once after the NPCs. Continuous motion
        clamps to 0xafff times the heading factor 65535, shifted right 16. */
-    unsigned stride = a->profile == PROFILE_CLASSIC && a->classic_travel.discrete ? 65536 : 45054;
+    unsigned stride = a->classic_travel.discrete ? 65536 : 45054;
     unsigned kept = 0;
     for (unsigned i = 0; i < trap->count; ++i) {
-        uint32_t next = trap->y[i] - stride;
-        double x = AREA_TRAP_X/65536.0, y = next/65536.0;
+        uint32_t next = a->level == 0 ? trap->y[i] + stride : trap->y[i] - stride;
+        double x = (a->level == 0 ? TOWER_TRAP_X : AREA_TRAP_X)/65536.0, y = next/65536.0;
         if (a->level == 29) {
-            double angle = PI/2-trap->heading[i]*PI/4;
-            x = (trap->x[i]+round(stride*cos(angle)))/65536.0;
-            y = (trap->y[i]+round(stride*sin(angle)))/65536.0;
+            int dx,dy;
+            encounter_vector(trap->heading[i],0xc000,a->classic_travel.discrete,&dx,&dy);
+            x = (trap->x[i]+(double)dx)/65536;
+            y = (trap->y[i]+(double)dy)/65536;
         }
         bool party = fabs(x-a->x) <= 0x8fa0/65536.0 && fabs(y-a->y) <= 0x8fa0/65536.0;
-        /* C+0x2d5d0. The whole x extent lies in column 59. */
+        /* C+0x2d5d0. The whole x extent lies in one column. */
         bool wall = a->level == 29 ? !map_walkable(&a->map,a->door_open,x,y,false)
-                 : blocked(a, 59, (int)floor(y-0x5800/65536.0))
-                   || blocked(a, 59, (int)floor(y+0x5800/65536.0));
+                 : blocked(a, (int)x, (int)floor(y-0x5800/65536.0))
+                   || blocked(a, (int)x, (int)floor(y+0x5800/65536.0));
         if (party) area_trap_party(a);
         bool actor = area_trap_actors(a, x, y);
         if (!party && !wall && !actor) {

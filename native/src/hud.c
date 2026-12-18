@@ -2,6 +2,7 @@
 #include "profile.h"
 
 #include <stdlib.h>
+#include <math.h>
 
 static uint8_t *load_art(GameData *game, unsigned archive, unsigned resource,
                          unsigned width, unsigned height) {
@@ -48,6 +49,17 @@ bool hud_load(Hud *hud, GameData *game, const Campaign *campaign, unsigned theme
         }
     }
     free(trim);
+    unsigned base = game->interface_base;
+    next.compass = load_art(game,0,base+44,232,14);
+    next.hands = load_art(game,0,base+45,16,64);
+    next.books = load_art(game,0,base+31+theme,16,128);
+    next.recovering = load_art(game,0,base+92,16,32);
+    next.inactive = load_art(game,0,base+16+theme,56,120);
+    next.portrait_frame = load_art(game,0,base+36+theme,56,85);
+    if (!next.compass || !next.hands || !next.books || !next.recovering || !next.inactive || !next.portrait_frame) {
+        hud_free(&next);
+        return false;
+    }
     for (unsigned i = 0; i < campaign_size(campaign); ++i) {
         int offset = campaign->party[i].portrait_offset;
         if (offset >= 0)
@@ -66,6 +78,12 @@ bool hud_load(Hud *hud, GameData *game, const Campaign *campaign, unsigned theme
 void hud_free(Hud *hud) {
     for (unsigned half = 0; half < 2; ++half) free(hud->frame[half]);
     for (unsigned i = 0; i < PARTY_CAPACITY; ++i) free(hud->portraits[i]);
+    free(hud->compass);
+    free(hud->hands);
+    free(hud->books);
+    free(hud->recovering);
+    free(hud->inactive);
+    free(hud->portrait_frame);
     *hud = (Hud){0};
 }
 
@@ -84,26 +102,25 @@ static void draw_scanlines(uint32_t *dest, unsigned stride, const uint8_t *sourc
     }
 }
 
-static void draw_hud(const Hud *hud, uint32_t *frame, unsigned stride, const uint32_t *palette,
-                     unsigned source_step, unsigned scale) {
-    for (unsigned half = 0; half < 2; ++half)
-        draw_scanlines(frame + half*(HUD_HEIGHT/source_step)*scale*stride, stride, hud->frame[half],
-                       HUD_WIDTH, HUD_HEIGHT/source_step, palette, true, source_step, scale);
+/* Keep the lower VGA scanlines identical in both presentations. */
+void hud_draw_panel(const Hud *hud, const Campaign *campaign, uint32_t *frame, const uint32_t *palette) {
+    draw_scanlines(frame+260*HUD_WIDTH,HUD_WIDTH,hud->frame[1]+60*HUD_WIDTH,
+                   HUD_WIDTH,140,palette,true,1,1);
+    const unsigned stride = HUD_WIDTH;
     for (unsigned i = 0; i < PARTY_CAPACITY; ++i) {
         if (!hud->portraits[i]) continue;
+        if (hud->portrait_frame) {
+            unsigned left = 1+hud_party_offset(i);
+            for (unsigned y = 0; y < 85; ++y) for (unsigned j = 0; j < 56 && left+j < stride; ++j) {
+                unsigned ink = hud->portrait_frame[y*56+j];
+                if (ink != 254) frame[(310+y)*stride+left+j] = palette[ink];
+            }
+        }
         unsigned x = HUD_PORTRAIT_X + hud_party_offset(i);
-        unsigned y = 2*HUD_PORTRAIT_Y/source_step;
-        draw_scanlines(frame + scale*(y*stride + x), stride, hud->portraits[i],
-                       HUD_PORTRAIT_W, 2*HUD_PORTRAIT_H/source_step, palette, false, source_step, scale);
+        unsigned y = 2*HUD_PORTRAIT_Y;
+        draw_scanlines(frame + y*stride + x, stride, hud->portraits[i],
+                       HUD_PORTRAIT_W, 2*HUD_PORTRAIT_H, palette, false, 1, 1);
     }
-}
-
-void hud_draw_art(const Hud *hud, uint32_t *frame, unsigned stride, const uint32_t *palette) {
-    draw_hud(hud, frame, stride, palette, 2, HUD_SCALE);
-}
-
-void hud_draw_classic(const Hud *hud, const Campaign *campaign, uint32_t *frame, const uint32_t *palette) {
-    draw_hud(hud, frame, HUD_WIDTH, palette, 1, 1);
     for (unsigned i = 0; i < campaign_size(campaign); ++i) {
         unsigned x = HUD_METER_X+hud_party_offset(i);
         unsigned rows = hud_health_rows(&campaign->party[i]);
@@ -112,6 +129,91 @@ void hud_draw_classic(const Hud *hud, const Campaign *campaign, uint32_t *frame,
             for (unsigned j = 0; j < 4; ++j)
                 frame[y*HUD_WIDTH+x+j] = palette[rows > 20 ? 0x43 : 0x57];
     }
+}
+
+void hud_draw_art(const Hud *hud, uint32_t *frame, unsigned stride, const uint32_t *palette) {
+    /* The lower panel is composited separately with live instruments. */
+    draw_scanlines(frame,stride,hud->frame[0],HUD_WIDTH,100,palette,true,2,HUD_SCALE);
+    draw_scanlines(frame+300*stride,stride,hud->frame[1],HUD_WIDTH,30,palette,true,2,HUD_SCALE);
+}
+
+/* RES0 interface +44 is a repeating 192-column strip with a 40-column
+   overrun. DOS heading 0 (positive map y) centers E, 90 centers N. */
+unsigned hud_heading(double yaw) {
+    long column = lround(168 - remainder(yaw,6.283185307179586)*192/6.283185307179586);
+    return (unsigned)((column+192)%192);
+}
+
+static void compass(const Hud *hud, uint32_t *frame, const uint32_t *palette, double yaw) {
+    unsigned start = hud_heading(yaw);
+    /* Keep the original frame as the aperture mask. */
+    for (unsigned y = 273; y < 292; ++y) for (unsigned x = 137; x < 183; ++x) {
+        unsigned color = hud->frame[1][(y-200)*320+x];
+        if (color == 254 && x >= 140 && x < 180 && y >= 276 && y < 290) {
+            unsigned edge = x < 160 ? x-140 : 179-x;
+            static const unsigned shade[] = {7,6,5,4,3,2,2,1,1,1};
+            color = hud->compass[(y-276)*232+start+x-140];
+            if (edge < 10 && color >= 8 && color <= 24) color -= shade[edge];
+        }
+        if (color == 254) continue;
+        frame[y*320+x] = palette[color];
+    }
+}
+
+static void outline(uint32_t *p, unsigned w, unsigned h, uint32_t color) {
+    for (unsigned x = 0; x < w; ++x) p[x] = p[(h-1)*320+x] = color;
+    for (unsigned y = 0; y < h; ++y) p[y*320] = p[y*320+w-1] = color;
+}
+
+void hud_instruments(const Hud *hud, InventoryArt *art, GameData *game, const Campaign *party,
+                     uint32_t *frame, unsigned palette, double yaw) {
+    if (!hud->compass) return;
+    const uint32_t *pal = game->palettes[palette];
+    compass(hud,frame,pal,yaw);
+    for (unsigned i = 0; i < PARTY_CAPACITY; ++i) {
+        unsigned left = hud_party_offset(i);
+        if (i >= campaign_size(party)) {
+            for (unsigned y = 0; y < 120; ++y) for (unsigned j = 0; j < 56 && left+2+j < 320; ++j) {
+                unsigned ink = hud->inactive[y*56+j];
+                if (ink != 254) frame[(275+y)*320+left+2+j] = pal[ink];
+            }
+            continue;
+        }
+        const CampaignMember *pc = &party->party[i];
+        unsigned x = left+4;
+        uint32_t *portrait = frame+312*320+x;
+        if (pc->conditions) outline(portrait+321,46,78,pal[0x53]);
+        if (!campaign_can_act(pc)) {
+            for (unsigned y = 0; y < 80; ++y) for (unsigned j = 0; j < 44; ++j) {
+                uint32_t rgb = portrait[y*320+j];
+                unsigned gray = ((rgb>>16&255)*3+(rgb>>8&255)*6+(rgb&255))/10;
+                portrait[y*320+j] = pal[8+gray*17/256];
+            }
+        }
+        for (unsigned hand = 0; hand < PARTY_HANDS; ++hand) {
+            int id = pc->inventory[HAND_RIGHT+hand];
+            unsigned col = x+33*hand;
+            uint32_t *p = frame+276*320+col;
+            for (unsigned y = 0; y < 32; ++y) for (unsigned j = 0; j < 16; ++j) p[y*320+j] = pal[0];
+            if (id < 0) draw_scanlines(p,320,hud->hands+512*hand,16,32,pal,true,1,1);
+            else hud_classic_item(art,game,frame,palette,(unsigned)id,col,276);
+            if (pc->hand_ready[hand] > party->combat_tick)
+                draw_scanlines(p,320,hud->recovering,16,32,pal,true,1,1);
+            if (i*2+hand == party->next_hand) outline(p,16,32,pal[0x43]);
+        }
+        bool priest = campaign_spell_slots(game,pc,SPELL_PRIEST,0) != 0;
+        bool mage = campaign_spell_slots(game,pc,SPELL_MAGE,0) != 0;
+        if (priest || mage) {
+            unsigned book = (mage ? 0 : 1) + (party->spell_ready > party->combat_tick ? 2 : 0);
+            draw_scanlines(frame+276*320+x+17,320,hud->books+512*book,16,32,pal,true,1,1);
+        }
+    }
+}
+
+void hud_draw_classic(const Hud *hud, const Campaign *campaign, uint32_t *frame, const uint32_t *palette) {
+    draw_scanlines(frame, HUD_WIDTH, hud->frame[0], HUD_WIDTH, HUD_HEIGHT, palette, true, 1, 1);
+    draw_scanlines(frame+HUD_HEIGHT*HUD_WIDTH, HUD_WIDTH, hud->frame[1], HUD_WIDTH, 60, palette, true, 1, 1);
+    hud_draw_panel(hud,campaign,frame,palette);
 }
 
 int hud_party_member_at(float x, float y) {

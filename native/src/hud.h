@@ -21,6 +21,7 @@ static inline unsigned hud_party_offset(unsigned slot) {
 
 typedef struct {
     uint8_t *frame[2];
+    uint8_t *compass, *hands, *books, *recovering, *inactive, *portrait_frame;
     uint8_t *portraits[PARTY_CAPACITY];
     unsigned theme;
 } Hud;
@@ -35,6 +36,10 @@ typedef struct { int x, y, w, h; } InventoryRect; /* In 320x200 display pixels. 
 bool hud_load(Hud *hud, GameData *game, const Campaign *campaign, unsigned theme);
 void hud_free(Hud *hud);
 void hud_draw_art(const Hud *hud, uint32_t *frame, unsigned stride, const uint32_t *palette);
+unsigned hud_heading(double yaw);
+void hud_instruments(const Hud *hud, InventoryArt *art, GameData *game, const Campaign *party,
+                     uint32_t *frame, unsigned palette, double yaw);
+void hud_draw_panel(const Hud *hud, const Campaign *campaign, uint32_t *frame, const uint32_t *palette);
 void hud_draw_classic(const Hud *hud, const Campaign *campaign, uint32_t *frame, const uint32_t *palette);
 bool hud_party_at(float x, float y);
 int hud_party_member_at(float x, float y);

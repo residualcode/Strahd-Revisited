@@ -97,7 +97,8 @@ static bool relic_ready(const App *a, unsigned member, unsigned slot) {
 }
 
 /* C+26018 dispatches item 115 to C+b02c effect 11. The discarded damage roll
-   still advances the stream. Each 0xa000 step counts, even in a repeated cell. */
+   still advances the stream. C+b042 clears discrete travel until C+b401.
+   Each 0xa000 step counts, even in a repeated cell. */
 static void relic_use(App *a, unsigned member, unsigned slot) {
     Campaign *party = &a->campaign;
     campaign_roll(party,3,6,0,0);
@@ -154,7 +155,7 @@ static void relic_relocate(App *a, NpcActor *actor, unsigned index) {
         y += campaign_roll(&a->campaign,1,65535,0,0)-1;
         double px = x/65536.0, py = y/65536.0;
         if ((fabs(px-a->x) <= DOOR_PLAYER_CLEARANCE && fabs(py-a->y) <= DOOR_PLAYER_CLEARANCE)
-            || !walkable(a,px,py) || npc_occupies(a,px,py,index,false)) continue;
+            || !walkable(a,px,py) || npc_occupies(a,px,py,index,true)) continue;
         actor->x_fixed = x;
         actor->y_fixed = y;
         actor->phase = NPC_IDLE;
@@ -165,45 +166,52 @@ static void relic_relocate(App *a, NpcActor *actor, unsigned index) {
 }
 
 /* C+1b27c and C+1bd56. Decisions use map cells. A blocked stride also
-   starts the relocation cycle. The special close attack still uses the
-   campaign's supported physical damage path. */
+   starts the relocation cycle. Stock type 8 has flag +3a=2, so both
+   close poses take the drain path at C+d7b3, bypassing C+d805. */
 static void relic_step(App *a, NpcActor *actor, unsigned index, int dx, int dy) {
-    if (actor->phase == NPC_RELOCATING) { relic_relocate(a,actor,index); return; }
     if (actor->phase == NPC_RANGED_WINDUP) {
         if (a->trap.count < AREA_TRAP_LIMIT) {
             unsigned i = a->trap.count++;
             a->trap.x[i] = actor->x_fixed;
             a->trap.y[i] = actor->y_fixed;
             a->trap.heading[i] = actor->heading;
+            if (a->game.sound_bases_available)
+                audio_event(&a->audio,"fireball",a->game.spell_sound_base+a->game.original.missile_launch[0],255,0,1);
         }
         actor->phase = NPC_RANGED_RECOVER;
-        actor->wait = NPC_RECOVERY_TICKS;
+        actor->wait = relic_recovery(actor);
         return;
     }
     if (actor->phase == NPC_WINDUP || actor->phase == NPC_SPECIAL_WINDUP) {
         double x = actor->x_fixed/65536.0, y = actor->y_fixed/65536.0;
+        int reflected=0;
         if (fabs(a->x-x) <= NPC_MELEE_RANGE && fabs(a->y-y) <= NPC_MELEE_RANGE
             && line_to_entity(a,x,y,NPC_MELEE_RANGE*1.415,false)
-            && enemy_strike_from(a,8,actor->heading)) say_npc(a,8,"STRIKES");
+            && strike_with_return(a,8,actor->heading,actor->slowed,&reflected)) say_npc(a,8,"STRIKES");
         actor->phase = actor->phase == NPC_SPECIAL_WINDUP ? NPC_SPECIAL_RECOVER : NPC_RECOVER;
-        actor->wait = NPC_RECOVERY_TICKS;
+        actor->wait = relic_recovery(actor);
+        if (reflected) damage_npc(a,NULL,index,reflected);
         return;
     }
-    /* C+1af90, first choice. Arithmetic shift floors negative deltas.
-       A zero component leaves the previous heading as the fallback. */
+    /* C+1b2db updates facing even during relocation. The signed shift
+       floors the fixed-point difference before ranking directions. */
     int fx = (int)floor(a->x-actor->x_fixed/65536.0);
     int fy = (int)floor(a->y-actor->y_fixed/65536.0);
-    if (fx && fy)
-        actor->heading = abs(fx) >= abs(fy) ? (fx < 0 ? 6 : 2) : (fy < 0 ? 4 : 0);
+    actor->heading=npc_pursuit_heading(fx,fy,actor->heading,0);
+    if (actor->phase == NPC_RELOCATING) { relic_relocate(a,actor,index); return; }
     if (campaign_roll(&a->campaign,1,100,0,0) <= 96) {
         int decision = campaign_roll(&a->campaign,1,100,0,0)-1;
         if (abs(dx) <= 1 && abs(dy) <= 1) {
             actor->phase = decision > 90 ? NPC_SPECIAL_WINDUP : NPC_WINDUP;
             return;
         }
-        if (decision < 25) { actor->phase = NPC_RANGED_WINDUP; return; }
+        if (decision < 25) {
+            actor->phase = NPC_RANGED_WINDUP;
+            say(a,"FIREBALL! STEP ASIDE");
+            return;
+        }
         actor->phase = NPC_IDLE;
-        if (try_npc_move(a,actor,index,actor->heading,actor->def.step[actor->gait]/65536.0)) return;
+        if (pursuit_stride(a,actor,index,actor->heading)) return;
     }
     actor->phase = NPC_RELOCATING;
     actor->gait = 0;

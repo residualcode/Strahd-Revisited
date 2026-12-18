@@ -45,7 +45,7 @@ static void adventure_sound(App *a, double dt) {
     if (a->talk_sound.active || !a->campaign.active || !a->audio.enabled || a->dialogue.stage != DIALOGUE_CLOSED
         || a->pending_cinematic || !isfinite(dt) || dt <= 0) return;
     /* C+201f7 waits two BIOS ticks. Bound catch-up after host stalls. */
-    const double interval = 2*65536.0/1193182.0;
+    const double interval = ENCOUNTER_SECONDS;
     a->sound_elapsed += fmin(dt,interval);
     if (a->sound_elapsed < interval) return;
     a->sound_elapsed -= interval;

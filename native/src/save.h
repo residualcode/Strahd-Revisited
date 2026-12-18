@@ -10,9 +10,23 @@ enum { SAVE_SLOTS = 6, SAVE_PATH_SIZE = 4096, SAVE_MAX_DROPS = 4096 };
 
 typedef struct { unsigned area; GdPlacement placement; } DroppedItem;
 
+/* All 32 original areas fit a 128-square grid. Allocate only visited areas. */
+enum { CHART_AREAS = 32, CHART_SIDE = 128, CHART_BYTES = CHART_SIDE*CHART_SIDE/8 };
+enum { CHART_NOTES=64, CHART_LABEL=24 };
+typedef struct { uint8_t level,x,y; char label[CHART_LABEL+1]; } ChartNote;
+typedef struct {
+    uint8_t *area[CHART_AREAS];
+    unsigned count;
+    ChartNote notes[CHART_NOTES];
+} Exploration;
+void exploration_free(Exploration *history);
+bool save_map_image(const char *saves, const char *original, const char *stem, const void *png,
+                    size_t length, char result[96]);
+
 /* A borrowed view when writing, separately owned state when reading. */
 typedef struct {
     Campaign campaign;
+    Exploration history;
     unsigned level, member;
     double x, y, yaw, pitch;
     AnimationClock opening_clock;
@@ -41,7 +55,7 @@ const char *save_message(SaveResult result);
 /* Resolve a dedicated directory, creating only its final component on request. */
 SaveResult save_directory(const char *path, const char *original, bool create,
                           char resolved[SAVE_PATH_SIZE]);
-SaveSlot save_peek(const char *directory, unsigned slot);
+SaveSlot save_peek(const char *directory, unsigned slot, unsigned levels);
 SaveResult save_write(const char *directory, unsigned slot, bool overwrite,
                       GameData *game, SavedAdventure *state);
 SaveResult save_read(const char *directory, unsigned slot, GameData *game, SavedAdventure *out);

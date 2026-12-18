@@ -28,9 +28,13 @@ typedef struct {
     uint16_t xp_thresholds[6][20];
     uint16_t load_limits[22][5]; /* STR 2..18, then five exceptional bands. */
     int8_t dexterity_armor[20], strength_attack[25], strength_damage[25];
+    int8_t turning[24], drain_constitution[45];
+    uint8_t drain_dice[6];
     uint8_t saving_targets[2][4][20];
-    uint8_t mage_slots[20][8], priest_slots[20][8], wisdom_bonus[7][8], intelligence_tiers[21];
+    uint8_t mage_slots[20][8], priest_slots[20][8], wisdom_bonus[8][8], intelligence_tiers[21];
     uint8_t book_entries[2][8];
+    uint8_t scroll_spell[35], known_limit[21];
+    uint8_t missile_dice[7][4], missile_launch[7];
     OriginalStartingKit starting_kits[30];
     size_t starting_kit_count;
     int32_t creation_constitution[41];
@@ -47,6 +51,8 @@ typedef struct {
 } OriginalTables;
 
 /* Assign out only after all three exact DOS inputs have been validated and decoded. */
+uint8_t *original_stone_adventure(const char *directory, char *error, size_t size);
+uint8_t *original_stone_creator(const char *directory, char *error, size_t size);
 bool original_tables_load(OriginalTables *out, const char *directory, char *error, size_t error_size);
 
 #endif

@@ -1,17 +1,12 @@
 ---
 name: Bug report
-about: Report reproducible engine behavior
-title: ''
+about: Reproduce a problem in MistEngine
 ---
 
-**Version or SHA-256, OS and architecture**
+Game, version, operating system and profile
 
-**Classic or Enhanced, launch method and audio backend**
+Steps to reproduce
 
-**Steps from startup**
+Expected and observed results
 
-**Expected result and observed result**
-
-**First error, with personal details removed**
-
-Please omit original files, saves, screenshots, ROMs and private paths.
+Please omit personal information, paths, game files, ROMs and saves.

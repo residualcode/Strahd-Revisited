@@ -148,7 +148,17 @@ static void voxel_turn(AssassinModel *m,unsigned angle,unsigned action) {
         memmove(m->pixels[top],m->pixels[top-shift],(VOX_H-abs(shift))*sizeof(m->pixels[0]));
         memset(m->pixels[shift>0?0:VOX_H+shift],0,abs(shift)*sizeof(m->pixels[0]));
     }
-    m->view=(GdSprite){&m->pixels[0][0],VOX_W,VOX_W/2,true,true};
+    /* The ground shadow is painted into the original pose. It is
+       excluded from the solid voxels above. Restore its indexed mask
+       behind the feet after rotation, retaining scene depth and shading. */
+    const GdSprite *pose=m->art[((angle+3)/6)%4];
+    for (int y=112*VOX_SCALE;y<VOX_H;++y) for (int x=0;x<VOX_W;++x) {
+        int col=x/VOX_SCALE-VOX_W/(2*VOX_SCALE)+pose->anchor_x;
+        if ((unsigned)col>=pose->width || m->pixels[y][x]) continue;
+        uint16_t k=pose->texels[y/VOX_SCALE*pose->width+col];
+        if (k && m->palette[k&255]==0xff2c2c2cu) m->pixels[y][x]=k;
+    }
+    m->view=(GdSprite){&m->pixels[0][0],VOX_W,VOX_W/2,true,true,VOX_H};
 }
 
 static const GdSprite *assassin_view(App *a) {

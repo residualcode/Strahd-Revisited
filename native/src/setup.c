@@ -14,11 +14,14 @@ void setup_macos_picker_menu(bool show);
 
 enum { WIDTH = 1160, HEIGHT = 760 };
 enum {
-    GAME_FIELD, GAME_PICK, GAME_PASTE, ADVANCED, ORIGINAL_FIELD, ORIGINAL_PICK, CHECK_DATA, CLASSIC, ENHANCED,
-    ADLIB, MT32, CM32L, ROM_FIELD, ROM_PICK, LIBRARY_FIELD, LIBRARY_PICK, CANCEL, CONTINUE, CONTROLS
+    STRAHD_GAME, STONE_GAME, MEN_GAME, GAME_FIELD, GAME_PICK, GAME_PASTE, ADVANCED, ORIGINAL_FIELD, ORIGINAL_PICK, CHECK_DATA, CLASSIC, ENHANCED,
+    ADLIB, MT32, CM32L, ROM_FIELD, ROM_PICK, LIBRARY_FIELD, LIBRARY_PICK, QUICK, CREATE_PARTY, CANCEL, CONTINUE, CONTROLS
 };
 
 static const SDL_FRect controls[CONTROLS] = {
+    [STRAHD_GAME] = {16, 158, 312, 52}, [STONE_GAME] = {16, 222, 312, 52},
+    [MEN_GAME] = {16, 286, 312, 52},
+    [QUICK] = {391, 506, 358, 40}, [CREATE_PARTY] = {761, 506, 359, 40},
     [GAME_FIELD] = {391, 155, 498, 38}, [GAME_PICK] = {997, 155, 123, 38},
     [GAME_PASTE] = {899, 155, 88, 38}, [ADVANCED] = {391, 201, 233, 27},
     [ORIGINAL_FIELD] = {391, 251, 594, 34}, [ORIGINAL_PICK] = {997, 251, 123, 34},
@@ -43,6 +46,7 @@ typedef struct {
 } Dialog;
 
 typedef struct {
+    GameSetup *games;
     SetupPreferences *prefs;
     GameData *game;
     SDL_Window *window;
@@ -117,7 +121,14 @@ static void landscape(SDL_Renderer *renderer, SDL_Texture *illustration) {
     fill(renderer, 344, 0, 1, HEIGHT, brass);
 }
 
+static bool secondary(const Setup *setup) {
+    return setup->games && setup->games->selected != GD_STRAHD;
+}
+
 static bool enabled(const Setup *setup, int control) {
+    if (control >= STRAHD_GAME && control <= MEN_GAME) return setup->games != NULL;
+    if (control == QUICK || control == CREATE_PARTY) return setup->games && setup->games->selected == GD_STONE;
+    if (secondary(setup) && (control == ADVANCED || (control >= ADLIB && control <= LIBRARY_PICK))) return false;
     if (control == ORIGINAL_FIELD || control == ORIGINAL_PICK) return setup->advanced;
     if (control >= ROM_FIELD && control <= LIBRARY_PICK) return setup->prefs->backend != MUSIC_ADLIB;
     if (control == CONTINUE) return setup->ready;
@@ -230,17 +241,28 @@ static void profile_card(SDL_Renderer *renderer, const Setup *setup, int id, con
 static void render_setup(SDL_Renderer *renderer, const Setup *setup) {
     color(renderer,ink);
     SDL_RenderClear(renderer);
-    landscape(renderer, setup->illustration);
+    if (setup->games) {
+        fill(renderer,0,0,344,HEIGHT,panel);
+        text(renderer,28,44,"MISTENGINE",4,paper);
+        text(renderer,28,92,"0.3.0-ALPHA",2,gold);
+        line(renderer,28,124,316,124,brass);
+        GdGameId id = setup->games->selected;
+        button(renderer,setup,STRAHD_GAME,"STRAHD'S POSSESSION",id == GD_STRAHD,false);
+        button(renderer,setup,STONE_GAME,"STONE PROPHET",id == GD_STONE,false);
+        button(renderer,setup,MEN_GAME,"MENZOBERRANZAN",id == GD_MENZOBERRANZAN,false);
+        if (setup->illustration)
+            SDL_RenderTexture(renderer,setup->illustration,NULL,&(SDL_FRect){12,400,320,320});
+    } else landscape(renderer, setup->illustration);
     text(renderer,391,37,"SET UP MISTENGINE",4,paper);
     text(renderer,391,86,"SELECT YOUR INSTALLED DOS GAME FOLDER TO BEGIN.",2,muted);
     line(renderer,391,116,1120,116,edge);
-    path_row(renderer,setup,GAME_FIELD,"GAME DIRECTORY","SELECT YOUR RAVENLOFT INSTALLATION");
+    path_row(renderer,setup,GAME_FIELD,"GAME DIRECTORY","SELECT YOUR DOS INSTALLATION");
     button(renderer,setup,GAME_PASTE,"PASTE",false,false);
-    button(renderer,setup,ADVANCED,setup->advanced ? "- ADVANCED OPTIONS" : "+ ADVANCED OPTIONS",setup->advanced,false);
+    if (!secondary(setup)) button(renderer,setup,ADVANCED,setup->advanced ? "- ADVANCED OPTIONS" : "+ ADVANCED OPTIONS",setup->advanced,false);
     if (setup->advanced) {
         text(renderer,639,210,"USE ONLY IF CODE.1, CODE.2 AND A32MT32.DLL ARE IN ANOTHER FOLDER.",1,muted);
         path_row(renderer,setup,ORIGINAL_FIELD,"SEPARATE ORIGINAL DOS FILES (OPTIONAL)","USE THE GAME DIRECTORY");
-    } else if (*setup->prefs->paths[SETUP_ORIGINAL]) {
+    } else if (!secondary(setup) && *setup->prefs->paths[SETUP_ORIGINAL]) {
         text(renderer,639,210,"USING A SEPARATE FOLDER FOR ORIGINAL DOS FILES.",1,gold);
     }
     line(renderer,391,397,1120,397,edge);
@@ -251,19 +273,31 @@ static void render_setup(SDL_Renderer *renderer, const Setup *setup) {
     if (*setup->features) text(renderer,391,385,setup->features,1,muted);
     button(renderer,setup,CHECK_DATA,"CHECK FILES",false,false);
     text(renderer,391,404,"EXPERIENCE",2,paper);
-    profile_card(renderer,setup,CLASSIC,"CLASSIC","ORIGINAL LAYOUT AND MOUSE-DRIVEN CONTROLS",PROFILE_CLASSIC);
-    profile_card(renderer,setup,ENHANCED,"ENHANCED","WASD MOVEMENT AND FREE MOUSELOOK",PROFILE_ENHANCED);
-    text(renderer,391,487,"MUSIC",2,paper);
-    button(renderer,setup,ADLIB,"ADLIB",setup->prefs->backend == MUSIC_ADLIB,false);
-    button(renderer,setup,MT32,"MT-32",setup->prefs->backend == MUSIC_MT32,false);
-    button(renderer,setup,CM32L,"CM-32L",setup->prefs->backend == MUSIC_CM32L,false);
-    if (setup->prefs->backend != MUSIC_ADLIB) {
-        path_row(renderer,setup,ROM_FIELD,"ROLAND ROM DIRECTORY","SELECT A FOLDER WITH FULL OR SPLIT ROMS");
-        path_row(renderer,setup,LIBRARY_FIELD,"MUNT SHARED LIBRARY","USE THE LIBRARY BESIDE THE APPLICATION");
+    if (secondary(setup)) {
+        profile_card(renderer,setup,CLASSIC,"CLASSIC","CLASSIC PRESENTATION",PROFILE_CLASSIC);
+        profile_card(renderer,setup,ENHANCED,"ENHANCED","ENHANCED PRESENTATION",PROFILE_ENHANCED);
+        if (setup->games->selected == GD_STONE) {
+            text(renderer,391,487,"PARTY",2,paper);
+            button(renderer,setup,QUICK,"QUICK START",!setup->games->create_party,false);
+            button(renderer,setup,CREATE_PARTY,"CREATE PARTY",setup->games->create_party,false);
+        }
+        text(renderer,391,590,"F5 SAVES AND F9 RESTORES DURING PLAY.",2,muted);
+        text(renderer,391,625,"EACH GAME KEEPS ITS OWN SAVES AND SETTINGS.",2,muted);
     } else {
-        fill(renderer,391,566,729,95,field);
-        text(renderer,407,587,"ADLIB IS READY WITH THE GAME DATA.",2,paper);
-        text(renderer,407,622,"ROLAND PLAYBACK USES YOUR OWN ROMS AND MUNT LIBRARY.",1,muted);
+        profile_card(renderer,setup,CLASSIC,"CLASSIC","ORIGINAL LAYOUT AND MOUSE-DRIVEN CONTROLS",PROFILE_CLASSIC);
+        profile_card(renderer,setup,ENHANCED,"ENHANCED","WASD MOVEMENT AND FREE MOUSELOOK",PROFILE_ENHANCED);
+        text(renderer,391,487,"MUSIC",2,paper);
+        button(renderer,setup,ADLIB,"ADLIB",setup->prefs->backend == MUSIC_ADLIB,false);
+        button(renderer,setup,MT32,"MT-32",setup->prefs->backend == MUSIC_MT32,false);
+        button(renderer,setup,CM32L,"CM-32L",setup->prefs->backend == MUSIC_CM32L,false);
+        if (setup->prefs->backend != MUSIC_ADLIB) {
+            path_row(renderer,setup,ROM_FIELD,"ROLAND ROM DIRECTORY","SELECT A FOLDER WITH FULL OR SPLIT ROMS");
+            path_row(renderer,setup,LIBRARY_FIELD,"MUNT SHARED LIBRARY","USE THE LIBRARY BESIDE THE APPLICATION");
+        } else {
+            fill(renderer,391,566,729,95,field);
+            text(renderer,407,587,"ADLIB IS READY WITH THE GAME DATA.",2,paper);
+            text(renderer,407,622,"ROLAND PLAYBACK USES YOUR OWN ROMS AND MUNT LIBRARY.",1,muted);
+        }
     }
     line(renderer,391,673,1120,673,edge);
     if (setup->dialog) text(renderer,391,710,"WAITING FOR THE FILE PICKER",1,gold);
@@ -526,6 +560,13 @@ static void validate(Setup *setup) {
         strcpy(setup->message,"CHOOSE A GAME DIRECTORY FIRST.");
         return;
     }
+    if (secondary(setup)) {
+        GameSetup *games = setup->games;
+        setup->ready = games->validate(games->selected,data,games->create_party);
+        strcpy(setup->message,setup->ready ? "ORIGINAL GAME RESOURCES VALIDATED." :
+               "CHECK THE SELECTED GAME, INSTALLED DOS FILES AND CD IMAGE.");
+        return;
+    }
     if (!setup->install_ok) {
         GameData *game = setup->game;
         if (!gd_open_with_original(game,data,*original ? original : data) || !setup_validate_game(game)) {
@@ -597,6 +638,20 @@ static bool normalize_paths(SetupPreferences *value) {
 static int activate(Setup *setup, int id, const char *settings) {
     if (!enabled(setup,id)) return -1;
     switch (id) {
+    case STRAHD_GAME: case STONE_GAME: case MEN_GAME: {
+        GameSetup *games = setup->games;
+        invalidate(setup,SETUP_GAME);
+        games->selected = id == STONE_GAME ? GD_STONE : id == MEN_GAME ? GD_MENZOBERRANZAN : GD_STRAHD;
+        setup->prefs = &games->prefs[games->selected];
+        setup->settings = games->settings[games->selected];
+        setup->advanced = false;
+        check_files(setup);
+        break;
+    }
+    case QUICK: case CREATE_PARTY:
+        setup->games->create_party = id == CREATE_PARTY;
+        check_files(setup);
+        break;
     case GAME_PICK: case ORIGINAL_PICK: case ROM_PICK: case LIBRARY_PICK:
         browse(setup,(SetupPath)path_index(id));
         break;
@@ -629,7 +684,7 @@ static int activate(Setup *setup, int id, const char *settings) {
             strcpy(setup->notice,"USE ABSOLUTE, SHORTER PATHS BEFORE SAVING.");
             break;
         }
-        if (!setup->save_failed && !setup_preferences_write(settings,&value)) {
+        if (!setup->save_failed && !setup_preferences_write(setup->games ? setup->settings : settings,&value)) {
             setup->save_failed = true;
             strcpy(setup->notice,"PREFERENCES COULD NOT BE SAVED. YOU CAN PLAY ONCE.");
             break;
@@ -689,7 +744,7 @@ static int handle_event(Setup *setup, SDL_Renderer *renderer, SDL_Event event, c
     return -1;
 }
 
-SetupResult setup_run(SetupPreferences *preferences, const char *settings, GameData *game,
+static SetupResult run_setup(GameSetup *games, SetupPreferences *preferences, const char *settings, GameData *game,
                       const char *initial_error, bool use_legacy_profile) {
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return SETUP_ERROR;
     SDL_Window *window = SDL_CreateWindow("MistEngine | Setup",WIDTH,HEIGHT,SDL_WINDOW_RESIZABLE);
@@ -703,7 +758,7 @@ SetupResult setup_run(SetupPreferences *preferences, const char *settings, GameD
     }
     SDL_SetWindowMinimumSize(window,870,570);
     SDL_RaiseWindow(window);
-    Setup setup = {.prefs = preferences,.game = game,.window = window,.settings = settings,
+    Setup setup = {.games = games,.prefs = preferences,.game = game,.window = window,.settings = settings,
                    .focus = -1,.hover = -1,.use_legacy_profile = use_legacy_profile};
     setup.illustration = branding_illustration(renderer);
     strcpy(setup.message,"Browse for the installed game. After typing or pasting a path, choose Check Files.");
@@ -711,7 +766,10 @@ SetupResult setup_run(SetupPreferences *preferences, const char *settings, GameD
         installation_error(&setup,initial_error);
         setup.checked = true;
     }
-    focus(&setup,GAME_FIELD);
+    if (games) {
+        focus(&setup,STRAHD_GAME);
+        check_files(&setup);
+    } else focus(&setup,GAME_FIELD);
     int result = -1;
     bool redraw = true;
     while (result < 0) {
@@ -740,4 +798,17 @@ SetupResult setup_run(SetupPreferences *preferences, const char *settings, GameD
     SDL_DestroyWindow(window);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     return (SetupResult)result;
+}
+
+SetupResult setup_run(SetupPreferences *preferences, const char *settings, GameData *game,
+                      const char *initial_error, bool use_legacy_profile) {
+    return run_setup(NULL,preferences,settings,game,initial_error,use_legacy_profile);
+}
+
+SetupResult setup_games(GameSetup *games) {
+    GameData game = {0};
+    SetupResult result = run_setup(games,&games->prefs[games->selected],games->settings[games->selected],
+                                   &game,NULL,false);
+    gd_close(&game);
+    return result;
 }

@@ -18,6 +18,9 @@ typedef struct {
     unsigned lighting, fog, volume, count;
     bool outside;
     float phase;
+    const float *edge;
+    float night;
+    bool woods;
     AtmosLight lights[ATM_LIGHTS];
 } Atmosphere;
 
@@ -43,13 +46,23 @@ static inline bool atm_lit(const AtmosLight *l, float x, float y) {
     return (unsigned)u < ATM_CELLS && (unsigned)v < ATM_CELLS && l->visible[v][u];
 }
 
+/* Integrate two moving layers against the actual fog face, including
+   silhouettes behind it. The strongest opacity begins at the wall. */
+static inline float poison_bank(float x,float y,float z,float phase) {
+    float bend=atm_ridge(.19f*x-.13f*y+.28f*z+phase);
+    float roll=atm_ridge(.061f*x+.175f*y+.36f*z-.5f*phase+.21f*bend);
+    float wisp=atm_ridge(.37f*x+.29f*y-.54f*z+phase+.25f*roll);
+    return .44f*roll+.34f*bend+.22f*wisp;
+}
+
 static void atmosphere_apply(const Atmosphere *field, const SceneCamera *camera,
-                             uint32_t *pixels, unsigned stride, const float *depth) {
+                             uint32_t *pixels, unsigned stride, const float *depth,
+                             unsigned first, unsigned end) {
     float dx = (float)cos(camera->yaw), dy = (float)sin(camera->yaw);
     float ox = (float)camera->x, oy = (float)camera->y, eye = (float)camera->eye_height;
     float strength = field->lighting == 1 ? 0.54f : 1.0f;
     float scattering = field->volume == 1 ? 0.52f : 1.0f;
-    for (unsigned y = 0; y < camera->height; ++y) {
+    for (unsigned y = first; y < end; ++y) {
         SceneSlope slope = scene_slope(camera,y+0.5);
         if (slope.forward <= 0) continue;
         float rise = (float)(slope.rise/slope.forward);
@@ -106,18 +119,42 @@ static void atmosphere_apply(const Atmosphere *field, const SceneCamera *camera,
                 }
                 haze += sum*length*0.097f*scattering;
             }
-            if (!(warm || glow || haze)) continue;
+            float edge=field->edge ? field->edge[x] : 0;
+            if (!(warm || glow || haze || edge || field->woods)) continue;
             uint32_t p = pixels[y*stride+x];
             float r = (p>>16)&255, g = (p>>8)&255, b = p&255;
-            float lit = strength*warm;
-            r += (r*1.12f+24)*lit;
-            g += (g*0.54f+10)*lit;
-            b += (b*0.12f+2)*lit;
-            haze = haze > 0.62f ? 0.62f : haze;
-            glow *= scattering*(1+haze);
-            r += (142-r)*haze + glow*106;
-            g += (151-g)*haze + glow*63;
-            b += (171-b)*haze + glow*24;
+            /* Plain Woods still have ground mist, even with no optional
+               lights or fog. Leave those colours untouched until the veil. */
+            if (warm || glow || haze) {
+                float lit = strength*warm;
+                r += (r*1.12f+24)*lit;
+                g += (g*0.54f+10)*lit;
+                b += (b*0.12f+2)*lit;
+                haze = haze > 0.62f ? 0.62f : haze;
+                glow *= scattering*(1+haze);
+                r += (142-r)*haze + glow*106;
+                g += (151-g)*haze + glow*63;
+                b += (171-b)*haze + glow*24;
+            }
+            if (field->woods && d>1.3f) {
+                float reach=fminf(d,16), z=eye+rise*reach;
+                float air=atm_unit((reach-1.3f)*.085f);
+                float low=z < 1.3f ? atm_unit(1.3f-z)*atm_bank(ox+rx*reach,oy+ry*reach,z,field->phase) : 0;
+                float lum=1-.71f*field->night;
+                float veil=air*(.48f+low*.3f);
+                r+=(69*lum-r)*veil; g+=(82*lum-g)*veil; b+=(90*lum-b)*veil;
+            }
+            if (edge>0 && d>edge-2.6f) {
+                float wx=ox+rx*edge, wy=oy+ry*edge, z=eye+rise*edge;
+                float back=poison_bank(wx,wy,z,field->phase);
+                float near=fmaxf(.05f,edge-1.1f);
+                float front=poison_bank(ox+rx*near,oy+ry*near,eye+rise*near,field->phase+1);
+                float veil=atm_unit(1+(d-edge)/2.6f);
+                float layer=atm_unit(1.55f-.48f*z+.6f*(back-.5f));
+                float amount=layer*veil*veil*(.61f+.22f*front+.16f*back);
+                float light=(.48f+.68f*back+.32f*front)*(1-.68f*field->night);
+                r+=(126*light-r)*amount; g+=(158*light-g)*amount; b+=(155*light-b)*amount;
+            }
             pixels[y*stride+x] = 0xff000000u | atm_byte(r)<<16 | atm_byte(g)<<8 | atm_byte(b);
         }
     }

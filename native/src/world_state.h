@@ -12,6 +12,7 @@ typedef struct {
     double fraction;       /* 0 = closed, 1 = fully open; independent of original encoding. */
     bool target_open;
     bool moving;
+    bool seal_changed; /* XOR with the source record’s 0x40 bit. */
 } WorldDoor;
 
 typedef enum { WORLD_CELL_MATERIAL, WORLD_EVENT_FLAGS, WORLD_OBJECT_TAKEN } WorldChangeKind;

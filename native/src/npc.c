@@ -25,7 +25,17 @@ NpcDefinition npc_definition(const uint8_t *row, unsigned type) {
         && !(row[0x38] & 0x40) && def.hit_dice && row[0x1e] && row[0x1f]
         && def.directions == 8 && def.walk_frames > 0 && def.walk_frames <= 4
         && def.attack_frames == 3 && def.hit_frames == 1
-        && type != 8 && type != 0xf && type != 0x21;
+        && type != 8 && type != 0x21;
+    /* These three rows use one attack frame per phase. The hound still
+       has eight walk directions and the living wall has no flinch pose. */
+    if (def.attack_frames==1 && def.hit_dice && row[0x1e] && row[0x1f]) {
+        if (type==NPC_PYRE && def.initial_flags==0x20 && def.directions==1 &&
+            def.walk_frames==3 && def.hit_frames==1) def.supported=true;
+        if (type==NPC_HELLHOUND && def.initial_flags==0x20 && def.directions==8 &&
+            def.walk_frames==4 && def.hit_frames==1) def.supported=true;
+        if (type==NPC_LIVING_WALL && def.initial_flags==0x10 && def.directions==8 &&
+            def.walk_frames==3 && !def.hit_frames && def.hit_dice==9) def.supported=true;
+    }
     /* The single type 8 placement in area 29 uses its own AI and poses. */
     if (type == 8 && def.initial_flags == 0x10 && def.directions == 1 && def.walk_frames == 4
         && def.attack_frames == 6 && def.hit_frames == 1 && def.hit_dice == 11) def.supported = true;
@@ -45,6 +55,13 @@ NpcActor npc_actor_for_placement(const GameData *game, const GdPlacement *record
     actor.alternate_hit = (draw_seed & (UINT32_C(1) << 30)) != 0;
     if (!record->in_bounds) actor.def.supported = false;
     if (!actor.def.supported) actor.disposition = NPC_NONCOMBATANT;
+    else if (record->type_id==NPC_PYRE || record->type_id==NPC_HELLHOUND || record->type_id==NPC_LIVING_WALL) {
+        /* Use the same placement roll on new visits and upgrades. Rolling
+           these 77 extra records on the shared stream would change other
+           enemies and combat rolls before a player even meets one. */
+        Campaign roll={.random=record->record_offset*2654435761u+record->type_id};
+        actor.hp=campaign_roll(&roll,actor.def.hit_dice,8,0,0);
+    }
     return actor;
 }
 
@@ -91,7 +108,9 @@ bool npc_enter(NpcWorld *world, GameData *game, GdMap *map, Campaign *campaign, 
         NpcActor *actor = &area->actors[i];
         *actor = npc_actor_for_placement(game, &map->placements[i], i);
         if (!actor->def.supported) continue;
-        actor->hp = campaign_roll(campaign, actor->def.hit_dice, 8, 0, 0);
+        /* C+e2c5 exempts the stationary banshee from ordinary HP loss.
+           Leave the random stream for the rest of the area unchanged. */
+        if (!actor->hp) actor->hp = map->placements[i].type_id==15 ? 1 : campaign_roll(campaign, actor->def.hit_dice, 8, 0, 0);
         if (level == 29 && map->placements[i].type_id == 8 && !campaign_flag(campaign,58))
             actor->disposition = NPC_NONCOMBATANT;
     }
@@ -113,9 +132,27 @@ bool npc_present(const NpcActor *actor, unsigned level, unsigned type, unsigned 
     return type != 6 || (level != 25 && level != 26) || hour <= 4 || hour >= 21;
 }
 
-void npc_update_awareness(NpcActor *actor, int dx, int dy) {
+void npc_update_awareness(NpcActor *actor, double dx, double dy) {
     if (dx >= -10 && dx <= 10 && dy >= -10 && dy <= 10) actor->awake = true;
     if (dx <= -13 || dx >= 13 || dy <= -13 || dy >= 13) actor->awake = false;
+}
+
+/* C+1af90 assigns scores 4..1 to cardinal directions. On an axis
+   there is no score 4, so the first attempt keeps the current facing. */
+unsigned npc_pursuit_heading(int dx, int dy, unsigned facing, unsigned attempt) {
+    unsigned horizontal = dx > 0 ? 2 : 6, vertical = dy > 0 ? 0 : 4;
+    if (!dx && !dy) return facing;
+    if (!dx || !dy) {
+        if (!attempt) return facing;
+        if (attempt == 1) return dx ? horizontal : vertical;
+        if (attempt == 2) return dx ? 4 : 6;
+        return dx ? 0 : 2;
+    }
+    bool across = abs(dx) >= abs(dy);
+    unsigned first = across ? horizontal : vertical, second = across ? vertical : horizontal;
+    if (!attempt) return first;
+    if (attempt == 1) return second;
+    return (attempt == 2 ? second : first) ^ 4;
 }
 
 unsigned npc_heading(int dx, int dy, unsigned fallback) {
@@ -125,24 +162,23 @@ unsigned npc_heading(int dx, int dy, unsigned fallback) {
 
 bool npc_step_assassin(NpcActor *actor, uint32_t party_x, uint32_t party_y) {
     if (actor->wait) { --actor->wait; return false; }
+    actor->held=false;
     if (actor->phase == NPC_WINDUP) {
         actor->phase = NPC_COMMITTED;
-        actor->wait = actor->def.delay;
+        actor->wait = npc_delay(actor,actor->def.delay);
         return abs((int)party_x-(int)actor->x_fixed) <= 0x15000
             && abs((int)party_y-(int)actor->y_fixed) <= 0x15000;
     }
     if (actor->phase == NPC_COMMITTED) {
         actor->phase = NPC_IDLE;
-        actor->wait = NPC_RECOVERY_TICKS;
+        actor->wait = npc_delay(actor,NPC_RECOVERY_TICKS);
         return false;
     }
 
     actor->phase = NPC_IDLE;
     unsigned x = actor->x_fixed >> 16, y = actor->y_fixed >> 16;
     int dx = (int)(party_x >> 16)-(int)x, dy = (int)(party_y >> 16)-(int)y;
-    /* The first-rank selector at C+0x1af90 retains heading for axial alignment. */
-    unsigned heading = actor->heading;
-    if (dx && dy) heading = abs(dx) >= abs(dy) ? (dx > 0 ? 2 : 6) : (dy > 0 ? 0 : 4);
+    unsigned heading = npc_pursuit_heading(dx, dy, actor->heading, 0);
     npc_update_awareness(actor, dx, dy);
     bool advance = abs(dx) < 13 && abs(dy) < 13;
     bool at_end = x == 24 && y == 7;
@@ -157,7 +193,7 @@ bool npc_step_assassin(NpcActor *actor, uint32_t party_x, uint32_t party_y) {
     if (windup) {
         actor->awake = true;
         actor->phase = NPC_WINDUP;
-        actor->wait = actor->def.delay;
+        actor->wait = npc_delay(actor,actor->def.delay);
     }
     /* C+0x1bc3c bypasses collision, stride, and the ordinary gait update. */
     if (advance && !at_end) actor->x_fixed += 0x10000;
@@ -171,17 +207,22 @@ unsigned npc_frame(const NpcActor *actor, unsigned sector) {
            of the viewing sector, including the six relocation frames. */
         switch (actor->phase) {
         case NPC_WINDUP: return 4;
-        case NPC_RECOVER: return actor->wait == NPC_RECOVERY_TICKS ? 5 : actor->gait;
+        case NPC_RECOVER: return actor->wait == relic_recovery(actor) ? 5 : actor->gait;
         case NPC_SPECIAL_WINDUP: return 6;
-        case NPC_SPECIAL_RECOVER: return actor->wait == NPC_RECOVERY_TICKS ? 7 : actor->gait;
+        case NPC_SPECIAL_RECOVER: return actor->wait == relic_recovery(actor) ? 7 : actor->gait;
         case NPC_RANGED_WINDUP: return 8;
-        case NPC_RANGED_RECOVER: return actor->wait == NPC_RECOVERY_TICKS ? 9 : actor->gait;
+        case NPC_RANGED_RECOVER: return actor->wait == relic_recovery(actor) ? 9 : actor->gait;
         case NPC_HIT: return actor->alternate_hit ? 11 : 10;
         case NPC_RELOCATING: return 12+actor->gait;
         default: return actor->gait;
         }
     }
-    sector &= 7;
+    sector = def->directions==1 ? 0 : sector & 7;
+    if (def->attack_frames==1 && !def->hit_frames) {
+        if (actor->phase==NPC_WINDUP) return def->walk_frames*def->directions;
+        if (actor->phase==NPC_COMMITTED) return def->walk_frames*def->directions+1;
+        return actor->gait*def->directions+sector;
+    }
     if (actor->phase == NPC_IDLE) return actor->gait*def->directions + sector;
     unsigned base = def->directions*def->walk_frames;
     if (actor->phase == NPC_HIT)
@@ -217,15 +258,29 @@ void animation_advance(AnimationClock *clock, double seconds) {
     clock->remainder = fmax(0, elapsed - whole*NPC_TICK_SECONDS);
 }
 
-void npc_project_idle(GameData *game, GdMap *map, uint64_t ticks, double eye_x, double eye_y) {
+void npc_project_idle(GameData *game, GdMap *map, AnimationClock clock, double eye_x, double eye_y) {
     for (unsigned i = 0; i < map->placement_count && map->placements[i].kind == GD_PLACEMENT_NPC; ++i) {
         GdPlacement *record = &map->placements[i];
         const uint8_t *def = campaign_npc(game, record->type_id);
+        /* CODE.2+1be83 dispatches ambient bats, rats and crows to
+           +1b649. Project the active gait only, without moving placements
+           or changing their lifetime. The saved clock uses 120 ms units. */
+        if (def && def[0x38] == 4 && (record->type_id == 75 || record->type_id == 76
+                                      || record->type_id == 81)) {
+            unsigned directions = def[0x18], frames = def[0x19];
+            if ((directions != 1 && directions != 8) || !frames || frames > 8) continue;
+            double seconds = clock.ticks*NPC_TICK_SECONDS + clock.remainder;
+            unsigned pose = (unsigned)fmod(floor((seconds+1e-10)/ENCOUNTER_SECONDS), frames);
+            unsigned sector = directions == 8 ? viewing_sector(record, record->raw[10] & 7u, eye_x, eye_y) : 0;
+            record->frame_offset = (uint16_t)(pose*directions + sector);
+            continue;
+        }
         /* The original stationary branch uses a pose table in the movement field. */
         if (!def || (def[0x38] & 0x7e) != 8 || !def[0x19] || def[0x19] > 8) continue;
         unsigned directions = def[0x18];
         if (directions != 1 && directions != 8) continue;
         unsigned delay = word(def + 0x25) * ((def[0x35] & 0x80) ? 3u : 1u);
+        uint64_t ticks = clock.ticks;
         unsigned pose = ticks ? (unsigned)((1+(ticks-1)/(delay+1)) % def[0x19]) : 0;
         unsigned sector = directions == 8 ? viewing_sector(record, record->raw[10] & 7u, eye_x, eye_y) : 0;
         record->frame_offset = (uint16_t)(def[0x29+pose]*directions + sector);
