@@ -1497,7 +1497,10 @@ static int camp_ground_type(const App *a, unsigned target) {
     bool chapel = (a->level == 10 && (object->type_id == 107 || object->type_id == 119))
                || (a->level == 15 && object->type_id == 73);
     bool library = a->level == 1 && (object->type_id == 53 || object->type_id == 51 || object->type_id == 60);
-    if (!a->campaign.arrived || (a->level != 25 && !campaign_mage_scroll(object->type_id)
+    /* Svalich Woods and the room below its hatch contain placed inventory
+       objects just like the camp. The hatch and props are auxiliary records. */
+    bool loose_loot = a->level == 23 || a->level == 19 || a->level == 25;
+    if (!a->campaign.arrived || (!loose_loot && !campaign_mage_scroll(object->type_id)
         && !underground && !grove && !maze && !castle && !tower && !chapel && !library)) return -1;
     unsigned definition, resource;
     if (!gd_placement_sprite(&a->game, object, &definition, &resource)) return -1;

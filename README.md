@@ -10,12 +10,18 @@ One native application runs three DOS role-playing games on Apple silicon and Wi
 
 See [installation and game files](INSTALL.md) for editions, optional Roland music and save locations. Keep backups. Game files and Roland ROMs are never included.
 
+## Strahd controls
+
+Press **B** to open the spellbook. Select a party member with the number keys and a spell tier with the left and right arrows. Click **+** on a spell row to plan a copy. Press **R** in a safe place to prepare it. When **Ready** is positive and the casting delay has passed, click the name or **Cast**. Choose a party member by name or number for a friendly spell. For an attack, click a visible enemy in Classic. In Enhanced, capture the mouse if needed, aim the crosshair and left-click. **Esc** cancels targeting.
+
+In Classic, click the visible item and then a portrait with room in the pack. In Enhanced, capture the mouse, look down, center the crosshair on the item and left-click or press **F**. Step back if the item is below the picture. **G** switches between grid and smooth movement.
+
 ## Known limitations
 
 - Strahd wildlife animates in place. Movement and disappearance remain approximate. Furniture changes between discrete viewing angles. The experimental Metal forest renderer is disabled.
 - Stone Prophet implements both endings and exercises them with test fixtures. A legitimate campaign victory remains unverified.
 - Menzoberranzan has reached both ending films in native testing. Complete DOS parity remains unverified.
 - Both experimental games lack parts of Strahd's interface and Escape menu.
-- One playtester found floor-item interactions in Svalich Woods ambiguous. This observation remains unconfirmed.
+- Floor-item coverage outside the tested areas is incomplete. Some props are scenery.
 
 See [release notes](RELEASE-NOTES.md), [building](native/BUILDING.md) and [third-party notices](THIRD-PARTY-NOTICES.md). This unofficial engine does not grant rights to the games or their trademarks.

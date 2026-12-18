@@ -4,6 +4,6 @@
 - Stone Prophet implements both endings and exercises them with test fixtures. A legitimate campaign victory remains unverified.
 - Menzoberranzan has reached both ending films in native testing. Complete DOS parity remains unverified.
 - Both experimental games lack parts of Strahd's interface and Escape menu.
-- One playtester found floor-item interactions in Svalich Woods ambiguous. This observation remains unconfirmed.
+- Floor-item coverage outside the tested areas is incomplete. Some props are scenery.
 
 See [installation](INSTALL.md) for original file requirements.
