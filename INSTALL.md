@@ -7,7 +7,8 @@
 1. Download the [player ZIP and its checksum](RELEASE-NOTES.md#downloads) for your platform. You need a supported DOS installation of each adventure you want to play. No game data or ROMs are bundled.
 2. Compare the ZIP’s SHA-256 with the value in its matching `.sha256` file. Use `shasum -a 256 FILE.zip` in Terminal on macOS or `Get-FileHash FILE.zip -Algorithm SHA256` in Windows PowerShell, replacing `FILE.zip` with the downloaded filename. Stop if the values differ.
 3. Extract the entire archive and launch the application as described below.
-4. In **Setup**, choose your adventure, select the folder containing its [original files](#original-game-files) and check the files. Choose **Classic** or **Enhanced** and continue. Try **Quick Start** for your first Strahd party.
+4. In **Setup**, choose your adventure. Click **Browse** beside **Game Directory**, [select the installed game folder](#where-to-put-the-game-files) and click **Check Files**.
+5. Choose **Classic** or **Enhanced**. For Strahd, leave **AdLib** selected. Click **Save and Play** and try **Quick Start** for your first Strahd party.
 
 ### Apple silicon
 
@@ -16,6 +17,20 @@ Open `MistEngine.app` on macOS 27 or later. The app is ad hoc signed and unnotar
 ### Windows x64
 
 Run `Play.cmd` and keep `SDL3.dll` beside `MistEngine.exe`. See the [release notes](RELEASE-NOTES.md) for native testing status.
+
+### Where to put the game files
+
+You can leave each DOS game where you installed it. MistEngine remembers the folder for each game when you click **Save and Play**. You only need the game you want to play.
+
+If you prefer to keep copies together, use the empty `game-data` folder in the Windows ZIP or create one beside `MistEngine.app` on macOS. Copy each complete installation into a separate subfolder, preserving filenames and subfolders. Here are example folders to select in **Browse**.
+
+| Game | Example folder to select | Files to look for inside |
+| --- | --- | --- |
+| Strahd’s Possession | `game-data/Strahd` | `CODE.2`, `RES0`, `SAVE01/` and either `RLOFT.ISO`, `cd/RLOFT.ISO` or the loose CD files |
+| Stone Prophet | `game-data/StoneProphet` | `CODE.2` and `gog.game` |
+| Menzoberranzan | `game-data/Menzoberranzan` | `INIT`, `CODE.1`, `CODE.2`, `SAVE01/` and `game.gog` |
+
+If you see only the three game folders, open the one you want. Select the folder containing the files and leave the disc image inside it. If **Check Files** reports a problem, compare your installation with the [full file requirements](#original-game-files).
 
 ## Settings and saves
 
@@ -91,18 +106,22 @@ CINE12.ANM. A positive indicator does not validate every movie.
 
 #### Optional Roland music
 
-AdLib uses SAMPLE.AD and needs no additional software. For MT-32 or CM-32L
-provide a trusted platform-specific build of Munt libmt32emu 2.x with C API version
-2.8.6 or newer, its dependencies and your own matching control and PCM ROMs.
-Select the device, library file and ROM directory in Setup and check files.
-The library runs native code. Keep it outside the ZIP. Select libmt32emu.dylib on macOS or mt32emu-2.dll on Windows.
+**Want to play right away?** Leave **AdLib** selected. It uses `SAMPLE.AD` from the game and needs no extra software or ROMs. You can leave `roland-roms` empty. Keep `A32MT32.DLL` in your DOS installation. MistEngine reads compatibility data from that game file even with AdLib.
+
+**Why are the ROMs missing?** [Munt](https://github.com/munt/munt) is an open-source emulator for Roland sound modules. The control ROM contains the module’s firmware and the PCM ROM contains its recorded sounds. [Roland holds the copyright to the ROMs](https://www.dosbox-staging.org/0.83/manual/sound/sound-devices/roland-mt-32/#roland-rom-images). Munt’s license gives us no permission to redistribute those files, so MistEngine leaves them out. Installing Munt alone won’t supply them.
+
+**To use Roland music in Strahd**
+
+1. Put your own matching control and PCM ROM images for the **MT-32** or **CM-32L** together in one folder. You can use `roland-roms` on Windows or choose any folder on either platform. Unpack the files first.
+2. Obtain a trusted build of Munt’s `libmt32emu` 2.x for your platform with C API version 2.8.6 or newer and its dependencies. The library runs native code. Extract it before use.
+3. In **Setup**, choose the matching device. Under **Roland ROM Directory**, browse to the folder from step 1. Under **Munt Shared Library**, select `libmt32emu.dylib` on Apple silicon or `mt32emu-2.dll` on Windows x64.
+4. Click **Check Files**, then **Save and Play**. If the ROM or library check fails, switch back to **AdLib** and click **Check Files** again.
 
 Use one directory of unpacked regular files. The scanner accepts up to
 512 entries, 128 candidate images and 16 MiB of candidates. For split sets,
 use matching halves and a library exporting mt32emu_merge_and_add_rom_data.
 For CM-32L the matching MT base PCM plus CM extension can be used.
-CM-32LN and Sound Canvas are not supported options. Choose AdLib if the
-library or ROMs cannot be validated.
+CM-32LN and Sound Canvas are unsupported in this release.
 
 ### Stone Prophet (experimental)
 

@@ -36,7 +36,9 @@ Our goal is to keep the original art, music and rules at the heart of each adven
 | **Ravenloft: Stone Prophet** | **Experimental.** Both endings pass controlled tests. A full campaign victory remains unverified. |
 | **Menzoberranzan** | **Experimental.** Native play has reached both ending films. Differences from DOS are still being investigated. |
 
-**Bring your own DOS game files.** [Check the required files](INSTALL.md#original-game-files) for your adventure, extract the player ZIP and choose the game and its folder in **Setup**. Each game keeps separate settings and saves. For a first visit, try **Quick Start** in Strahd.
+**Already have the DOS game installed?** Leave it where it is. Extract the MistEngine player ZIP, open **Setup** and choose your adventure. Click **Browse** beside **Game Directory**, [select that game’s installation folder](INSTALL.md#where-to-put-the-game-files) and click **Check Files**.
+
+For your first Strahd game, leave **AdLib** selected, click **Save and Play** and try **Quick Start**. You only need Munt and Roland ROMs for [optional MT-32 or CM-32L music](INSTALL.md#optional-roland-music).
 
 <a id="strahd-controls"></a>
 <a id="prepare-and-cast-a-spell"></a>

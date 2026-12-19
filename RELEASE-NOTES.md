@@ -16,7 +16,7 @@ The player archives include runtime dependencies. Supply your own DOS installati
 
 ## Before playing
 
-1. [Verify and extract the archive](INSTALL.md#first-launch), then select the game and its installed folder in Setup.
+1. [Verify and extract the archive](INSTALL.md#first-launch). Leave your DOS installation in place. In **Setup**, choose the game, use **Browse** beside **Game Directory** to [select its folder](INSTALL.md#where-to-put-the-game-files) and click **Check Files**.
 2. [Back up your saves](INSTALL.md#settings-and-saves). Older banks are never imported automatically. Each experimental game has a single quick-save.
 3. For Strahd, see [controls](INSTALL.md#strahd-controls), [spellcasting](INSTALL.md#prepare-and-cast-a-spell) and [item pickup](INSTALL.md#pick-up-floor-items). AdLib is the default. [Roland playback](INSTALL.md#optional-roland-music) requires your own matching ROMs and a compatible Munt library.
 
