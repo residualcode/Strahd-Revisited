@@ -235,15 +235,19 @@ const SceneObject *scene_missing_key(const Scene *scene, unsigned area, unsigned
 typedef struct {
     const SceneSprite *authored;
     const GdSprite *original, *canopy;
+    const uint8_t *sign;
+    bool road;
+    const uint32_t *formation_palette;
     unsigned source_width, source_height;
     unsigned light_offset;
-    uint32_t aura;
+    uint32_t aura, edge_colour;
+    unsigned grounding;
     unsigned phase;
-    bool reverse;
-    float foliage;
+    float foliage, sway;
     int first, end;
     uint16_t shades;
     double depth, lateral, anchor, texel_size, width_scale, base;
+    uint8_t yard,twig;
 } Billboard;
 
 /* The DOS scaler subtracts 88/128 of the projected height from the
@@ -251,11 +255,10 @@ typedef struct {
 #define CANOPY_LIFT (88.0/128)
 
 typedef struct {
-    double left, step;
+    double left, step, v;
     unsigned width;
     const uint16_t *indices;
     const uint32_t *rgba;
-    bool reverse;
 } BillboardRow;
 
 SceneSlope scene_slope(const SceneCamera *camera, double screen_y) {
@@ -271,20 +274,21 @@ static bool directional_prop(const GameData *game, unsigned type) {
         && row[5] == 1 && (row[4] == 8 || row[4] == 16);
 }
 
-static unsigned prop_frame(const GdPlacement *p, const SceneCamera *camera, unsigned directions) {
+static unsigned projected_view(const GdPlacement *p, const SceneCamera *camera,
+                               unsigned facing, unsigned directions) {
     /* C+0x33509, 0x35798 and 0x2b3c2 use the projected centre in the
        original 256-column view. SINTAB focal length 175, eye setback
        0x5700 minus the sprite bias 0x2000, eight columns per degree.
-       Native screen-right is DOS screen-left for the same map heading. */
+       The heading correction is positive to the left of the centre. */
     const double radians = 3.14159265358979323846/180;
     int yaw = (int)lround(remainder(camera->yaw, 360*radians)/radians);
     double c = cos(yaw*radians), s = sin(yaw*radians);
     double x = (int32_t)p->x_fixed /65536.0-camera->x, y = (int32_t)p->y_fixed /65536.0-camera->y;
     double forward = x*c+y*s, lateral = y*c-x*s;
-    int heading = yaw-270+45*(p->raw[10]&7);
+    int heading = yaw-270+45*(facing&7);
     if (forward > 0) {
         double offset = 175*lateral/(forward-camera->setback+0x3700/65536.0);
-        /* Native pitch can expose the edge of a prop beyond the DOS field. */
+        /* Native pitch can expose the edge of a sprite beyond the DOS field. */
         heading += (int)fmax(-128, fmin(127, offset))/8;
     }
     int angle = (heading+720+(directions == 16 ? 11 : 22))%360;
@@ -309,7 +313,10 @@ bool scene_resource(const GameData *game, const GdMap *map, unsigned index, cons
         *selected = resource;
         return resource<game->resources[3].count;
     }
-    if (placement->kind == GD_PLACEMENT_AUXILIARY && directional_prop(game, placement->type_id)) {
+    if (placement->kind == GD_PLACEMENT_NPC && placement->pose_views) {
+        unsigned sector = projected_view(placement, camera, placement->pose_heading, 8);
+        resource += npc_view_offset(placement->pose_views, sector);
+    } else if (placement->kind == GD_PLACEMENT_AUXILIARY && directional_prop(game, placement->type_id)) {
         /* C+2b300..2b430 groups types 2..31 in triplets. The middle
            and end pieces reuse the centre column and heading of the
            leader. Keep each piece's own position, art and pick mask. */
@@ -327,7 +334,7 @@ bool scene_resource(const GameData *game, const GdMap *map, unsigned index, cons
                 }
             }
         }
-        resource += prop_frame(leader, camera, game->scenery[type*7+4]);
+        resource += projected_view(leader, camera, leader->raw[10], game->scenery[type*7+4]);
     } else if (placement->kind == GD_PLACEMENT_AUXILIARY) {
         double x = (int32_t)placement->x_fixed /65536.0, y = (int32_t)placement->y_fixed /65536.0;
         /* INIT byte 4 is the directional frame count. The placement byte starts at pose zero. */
@@ -348,6 +355,14 @@ bool scene_resource(const GameData *game, const GdMap *map, unsigned index, cons
     if (resource >= game->resources[3].count) return false;
     *selected = resource;
     return true;
+}
+
+/* CODE.2+35680 multiplies sign-magnitude SINTAB coefficients and
+   truncates each product separately. Unit vectors top out at 0xffff.
+   A single low bit can change the 8.8 scale divisor on grid-aligned views. */
+static double prop_product(double tiles,double direction) {
+    double coefficient=copysign(fmin(65535,trunc(fabs(direction)*65536)),direction);
+    return trunc(tiles*coefficient)/65536;
 }
 
 static bool billboard_for(const Scene *scene, unsigned area, const SceneCamera *camera,
@@ -376,9 +391,6 @@ static bool billboard_for(const Scene *scene, unsigned area, const SceneCamera *
         if (game->game_id != GD_STONE && placement->kind == GD_PLACEMENT_NPC)
             bill->light_offset = gd_npc_light_offset(game, definition);
         if (game->game_id != GD_STONE && placement->kind == GD_PLACEMENT_AUXILIARY) {
-            /* Keep chair fronts and table edges facing the same world direction
-               as the selected DOS view in our opposite horizontal basis. */
-            bill->reverse = directional_prop(game, definition);
             if (placement->type_id >= 60 && placement->type_id <= 67) {
                 const GdSprite *canopy = gd_sprite(game, resource+8);
                 if (canopy && canopy->has_pixels) bill->canopy = canopy;
@@ -389,13 +401,15 @@ static bool billboard_for(const Scene *scene, unsigned area, const SceneCamera *
         bill->source_width = bill->original->width;
         bill->source_height = game->game_id == GD_STONE ? bill->original->rows : GD_SPRITE_ROWS;
         origin = bill->original->anchor_x;
-        if (bill->reverse) origin = bill->source_width-origin;
         height = 1.5; /* Original 128-row canvas at the native wall height. */
     }
     x -= camera->x; y -= camera->y;
     bill->depth = x*dx+y*dy;
     if (bill->depth <= 0.025) return false;
     bill->width_scale=1;
+    /* Project into screen-right once for drawing, targeting and effects.
+       Menzoberranzan supplies its own projection in the resolver path. */
+    bill->lateral = x*dy-y*dx;
     if (game && game->game_id == GD_STONE && bill->original) {
         const GdPlacement *p = &map->placements[index-scene->object_count];
         unsigned foot = p->kind == GD_PLACEMENT_NPC ? 192 : 128;
@@ -410,20 +424,46 @@ static bool billboard_for(const Scene *scene, unsigned area, const SceneCamera *
             int lift=(int16_t)(row[8]+256*row[9]);
             bill->base=(lift==191 ? 192 : 192+lift)/256.0-height;
         }
-        bill->lateral = x*dy-y*dx;
     } else if (camera->original_scale && bill->original) {
         /* C+357df biases sprite depth. C+36cf1 selects a 4-row step
            per eight height units, then removes one step in eight.
            Each step spans four *columns* too (SINTAB +102h), unlike
            a wall. Keep occlusion and reach at the actual actor plane. */
-        SceneSpriteScale canvas=scene_sprite_scale(bill->depth,resource);
+        const GdPlacement *p=&map->placements[index-scene->object_count];
+        bool prop=game->game_id==GD_STRAHD && (p->kind==GD_PLACEMENT_OBJECT ||
+            (p->kind==GD_PLACEMENT_AUXILIARY && (p->type_id<60 || p->type_id>67)));
+        double depth=bill->depth, lateral=bill->lateral;
+        if (prop) {
+            double back=camera->setback;
+            double u=round((x-back*dx)*65536)/65536+prop_product(back,dx);
+            double v=round((y-back*dy)*65536)/65536+prop_product(back,dy);
+            depth=prop_product(u,dx)+prop_product(v,dy);
+            lateral=prop_product(u,dy)-prop_product(v,dx);
+        }
+        SceneSpriteScale canvas=scene_sprite_scale(depth,resource);
         if (!canvas.rows) return false;
         double unit=bill->depth*height/350;
         bill->base=camera->eye_height-(canvas.lift+canvas.rows/2+canvas.rows/8)*unit;
         height=canvas.rows*unit;
         bill->width_scale=2/1.5;
-        bill->lateral=(-x*dy+y*dx)*bill->depth/(bill->depth-0.125);
-    } else bill->lateral=-x*dy+y*dx;
+        bill->lateral*=bill->depth/(bill->depth-0.125);
+        if (prop) {
+            /* SINTAB+1718 and C+35834 use column 127 in the 256-wide
+               aperture. Both parts of a stacked prop use that same origin.
+               Keep fractional movement for the wider Enhanced view. */
+            double column=175*bill->lateral/bill->depth;
+            if (camera->width==256 && camera->height==256 && camera->pitch==0) {
+                /* SINTAB repeats source columns/rows to floor(i*rows/128).
+                   Rows are multiples of four, so the last possible edge
+                   inside a pixel is 31/32. Sample there instead of halfway
+                   to reproduce that integer span in the shared pick/draw path. */
+                double bias=31./32-.5;
+                column=trunc(175*lateral/(depth-.125))-bias;
+                bill->base+=bias*unit;
+            }
+            bill->lateral=(column-1)*bill->depth/175;
+        }
+    }
     bill->texel_size = height / bill->source_height;
     bill->anchor = origin;
     return true;
@@ -488,17 +528,67 @@ static bool billboard_row(const SceneCamera *camera, const Billboard *bill, Scen
     size_t first = (size_t)v*width;
     *row = (BillboardRow){
         camera->width*0.5 + scale*(bill->lateral-anchor*bill->texel_size*bill->width_scale),
-        scale*bill->texel_size*bill->width_scale, width,
+        scale*bill->texel_size*bill->width_scale, v, width,
         original ? original->texels+first : NULL,
-        original ? NULL : bill->authored->pixels+first, bill->reverse
+        original ? NULL : bill->authored->pixels+first
     };
     return true;
 }
 
 static unsigned billboard_texel(const BillboardRow *row, unsigned x) {
-    if (row->indices) return row->indices[row->reverse ? row->width-1-x : x];
+    if (row->indices) return row->indices[x];
     uint32_t texel = row->rgba[x];
     return texel >> 24 ? texel : 0;
+}
+
+/* Keep the SSI post, chain, ironwork, oblique silhouettes and hit mask.
+   The two broad and two three-quarter sprite views have room for the
+   lettering from the inspection panel. The other four stay edge on. */
+static unsigned board_ink(const Billboard *bill,const BillboardRow *row,double u,unsigned texel) {
+    if (row->step<2 || row->v<12 || row->v>=40) return texel;
+    bool front=row->width==38;
+    if (!front && row->width!=28) return texel;
+    double left=bill->anchor<10 ? (front?11:9) : 1;
+    double x=(u-left)/(front?26:18);
+    if (x<0 || x>=1) return texel;
+    unsigned tx=13+(unsigned)(229*x);
+    unsigned ty=36+(unsigned)((row->v-12)*215/28);
+    unsigned paint=bill->sign[ty*256+tx];
+    return paint==254 ? texel : paint;
+}
+
+/* Old Svalich Road, auxiliary 113. Only repaint the interior pigment
+   on broad and oblique views. Leave the chain, rim, post and hit mask
+   in the original indexed sprite. Keep the final light and fog passes. */
+static unsigned road_ink(const Billboard *b,const BillboardRow *row,double u,unsigned texel) {
+    static const char *const lines[]={"OLD SVALICH","ROAD"};
+    static const struct { char letter; unsigned char rows[7]; } cut[]={
+        {'A',{14,17,17,31,17,17,17}}, {'C',{15,16,16,16,16,16,15}},
+        {'D',{30,17,17,17,17,17,30}}, {'H',{17,17,17,31,17,17,17}},
+        {'I',{14,4,4,4,4,4,14}}, {'L',{16,16,16,16,16,16,31}},
+        {'O',{14,17,17,17,17,17,14}}, {'R',{30,17,17,30,20,18,17}},
+        {'S',{15,16,16,14,1,1,30}}, {'V',{17,17,17,17,17,10,4}}
+    };
+    bool front=row->width==38;
+    if (!front && row->width!=28) return texel;
+    int width=front?26:15;
+    double left=b->anchor<10 ? (front?11:10) : (front?1:3);
+    int color=texel&255;
+    if (u<left || u>=left+width || row->v<16 || row->v>=35 ||
+        !((color>=36 && color<=44) || (color>=80 && color<=87))) return texel;
+    bool old=color<80;
+    if (row->step*width<69) return old ? 0x800|14 : texel;
+    int x=(int)((u-left)*69/width);
+    int y=(int)row->v-17;
+    bool second=y>=9;
+    y-=second?9:0;
+    x-=second?23:2;
+    if (x>=0 && x<(second?23:65) && y>=0 && y<7 && x%6<5) {
+        char c=lines[second][x/6];
+        for (unsigned i=0;i<sizeof cut/sizeof *cut;i++)
+            if (cut[i].letter==c && (cut[i].rows[y]&(16>>(x%6)))) return 0x800|14;
+    }
+    return old ? 0x100|82 : texel;
 }
 
 static uint16_t billboard_light(const Billboard *bill, const uint16_t *light) {
@@ -559,6 +649,7 @@ typedef struct {
     const uint32_t *tree_palette;
     const unsigned char *parity;
     float *surface_depth;
+    bool span_dither;
 } SceneFrame;
 
 /* Keep the original two integer truncations. Tree colour depends only
@@ -591,6 +682,8 @@ static uint32_t aura_mix(uint32_t color,uint32_t aura,unsigned weight) {
     return 0xff000000u|(rb&0xff00ff)|(g&0xff00);
 }
 
+#include "church_foliage.h"
+
 static void draw_rows(const void *input, unsigned first, unsigned end) {
     const SceneFrame *frame = input;
     const SceneCamera *camera = frame->camera;
@@ -611,6 +704,7 @@ static void draw_rows(const void *input, unsigned first, unsigned end) {
         int y1 = bill->end < (int)end ? bill->end : (int)end;
         uint16_t shades = bill->shades;
         const uint32_t *colors = bill->foliage ? frame->tree_palette : frame->palette;
+        if (bill->formation_palette) colors=bill->formation_palette;
         unsigned near_alpha = (unsigned)(bill->foliage*240);
         unsigned far_alpha = (unsigned)(bill->foliage*112);
         uint16_t flipped = (uint16_t)((shades << 8) | (shades >> 8));
@@ -620,6 +714,10 @@ static void draw_rows(const void *input, unsigned first, unsigned end) {
             BillboardRow row;
             SceneSlope slope = cache_slopes ? slopes[y-first] : scene_slope(camera,y+0.5);
             if (!billboard_row(camera, bill, slope, upper, &row)) continue;
+            if (bill->sway && (upper || !bill->canopy)) {
+                double tip=(bill->end-y)/(double)(bill->end-bill->first);
+                row.left+=row.step*bill->sway*tip*tip;
+            }
             if (row.left >= camera->width || row.left+row.step*row.width <= 0) continue;
             int halo=bill->aura==0x67caff ? 12 : bill->aura ? 6 : 0;
             int x0 = (int)fmax(0, ceil(row.left-0.5)-halo);
@@ -651,13 +749,28 @@ static void draw_rows(const void *input, unsigned first, unsigned end) {
                     continue;
                 }
                 if (row.indices) {
+                    if (bill->road) texel=road_ink(bill,&row,u,texel);
+                    if (bill->sign) texel=board_ink(bill,&row,u,texel);
                     /* The SINTAB scaler subtracts both shade bytes from a duplicated
                        index. Odd columns swap the pair before subtraction. */
                     unsigned odd = frame->parity ? frame->parity[x] : (x*256/camera->width) & 1;
+                    /* Without splitting, the pair changes once per visible
+                       source span. Minification still draws single columns. */
+                    if (frame->span_dither)
+                        odd=row.step>1 ? ((unsigned)u&1) : ((unsigned)(x-x0)&1);
                     unsigned pair = odd ? flipped : shades;
                     uint16_t indices = (uint16_t)((texel & 255)*257-pair);
-                    unsigned face = texel >> 9;
+                    bool road_letter=bill->road && (texel&0x800);
+                    unsigned face = (texel >> 9)&3;
                     texel = colors[(indices >> shift) & 255];
+                    if (road_letter) {
+                        /* Local faded ivory paint. Retain the shaded variation. */
+                        texel=aura_mix(texel,0xe9cea2,140);
+                    }
+                    if (bill->yard) {
+                        texel=yard_ink(bill,&row,(unsigned)u,upper,texel);
+                        if (!texel) continue;
+                    }
                     if (face) {
                         unsigned gain = face==1 ? 320 : 204;
                         uint32_t lit = 0xff000000u;
@@ -666,6 +779,21 @@ static void draw_rows(const void *input, unsigned first, unsigned end) {
                             lit |= (v>255?255:v)<<b;
                         }
                         texel=lit;
+                    }
+                }
+                if (bill->grounding && !distant && row.indices && !bill->aura) {
+                    /* Follow the actual pose, not the clipped screen rectangle.
+                       Keep unoccupied texels transparent, including the feet. */
+                    unsigned foot=row.v*256/bill->source_height, col=(unsigned)u;
+                    if (foot>172)
+                        texel=aura_mix(texel,0x151219,(foot-172)*bill->grounding/2);
+                    else if (bill->grounding==2 && row.step>=1 &&
+                             (!col || !billboard_texel(&row,col-1) ||
+                              col+1==row.width || !billboard_texel(&row,col+1))) {
+                        unsigned energy=(texel>>8)&255;
+                        unsigned strength=energy>22 ? 68 : 3*energy;
+                        if (col && billboard_texel(&row,col-1)) strength/=2;
+                        texel=aura_mix(texel,bill->edge_colour,strength*(192-foot)/192);
                     }
                 }
                 /* Tint only the visible silhouette, after wall tests and
@@ -734,7 +862,15 @@ void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *came
             if (range < 2.8 || range > 19) continue;
             bill.foliage = (float)(fmin(1,(range-2.8)*.55)*fmin(1,(19-range)*.2));
             if (!bill.foliage) continue;
+            /* Only background trees. Targeting always sees unmodified artwork. */
+            if (workspace->breeze)
+                bill.sway=workspace->breeze*(.75f+.47f*sinf(workspace->wind_time*1.63f+
+                                        .017f*(p->record_offset%4096)));
             bill.texel_size *= 1.05+(p->record_offset%165)*.01;
+            if (workspace->grove_palette) {
+                bill.foliage *= workspace->grove_opacity;
+                bill.texel_size *= workspace->grove_scale;
+            }
         } else if (workspace && workspace->resolve && i >= scene->object_count) {
             const GdPlacement *p=map->placements+i-scene->object_count;
             if (p->hidden || !p->in_bounds) continue;
@@ -748,6 +884,10 @@ void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *came
             bill.source_width=bill.original->width;
             bill.anchor=bill.original->anchor_x;
         } else if (!billboard_for(scene, area, camera, game, map, i, dx, dy, &bill)) continue;
+        /* Only the draw list uses the map-specific projected size test.
+           Do not cull scene_pick_at or simulation candidates here. */
+        if (workspace && workspace->sprite_cutoff && bill.original && bill.depth>=0.46875 &&
+            179200u/(unsigned)((bill.depth-.125)*256)<=workspace->sprite_cutoff) continue;
         if (workspace && workspace->replacement && i>=scene->object_count
             && i-scene->object_count==workspace->placement && bill.original) {
             bill.original=workspace->replacement;
@@ -758,19 +898,65 @@ void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *came
         }
         if (workspace && i>=scene->object_count && i<original_count) {
             const GdPlacement *p=map->placements+i-scene->object_count;
+            /* C+2BF38 passes OBJECTS +2A to the projected-view selector.
+               Resolve the art after picking geometry is fixed. Keep the
+               original anchor for interaction and use this frame for draw. */
+            if (workspace->directional_items && p->kind==GD_PLACEMENT_OBJECT) {
+                unsigned type,base;
+                if (gd_placement_sprite(game,p,&type,&base)) {
+                    const uint8_t *item=campaign_item(game,type);
+                    unsigned views=item ? item[0x2a] : 0;
+                    if (views==2 || views==8) {
+                        unsigned frame=projected_view(p,camera,p->raw[10],views)%views;
+                        const GdSprite *art=gd_sprite(game,base+frame);
+                        if (art && art->has_pixels) {
+                            bill.original=art;
+                            bill.source_width=art->width;
+                            bill.anchor=art->anchor_x;
+                        }
+                    }
+                }
+            }
+            bill.road=workspace->enhanced_light && game->game_id==GD_STRAHD
+                && p->kind==GD_PLACEMENT_AUXILIARY && p->type_id==113;
+            if (workspace->churchyard) yard_sprite(&bill,p,workspace->churchyard);
+            if (p->kind==GD_PLACEMENT_AUXILIARY && p->type_id==82)
+                bill.sign=workspace->village_sign;
+            /* The Refined Ivlis palette covers only rock formations,
+               including the animated dripping tip. */
+            if (workspace->formation_palette && p->kind==GD_PLACEMENT_AUXILIARY &&
+                ((p->type_id>=114 && p->type_id<=116) || p->type_id==174))
+                bill.formation_palette=workspace->formation_palette;
             /* The pyre carries light (NPCS.DAT +1b). Keep its warm
                edge behind the same occlusion tests as its sprite. */
             if (workspace->enhanced_light && p->kind==GD_PLACEMENT_NPC && p->type_id==NPC_PYRE)
                 bill.aura=0xff8526;
-            if (workspace->sense_undead && p->kind==GD_PLACEMENT_NPC && p->type_id<34) {
+            if ((workspace->sense_undead || workspace->sense_enemies) && p->kind==GD_PLACEMENT_NPC && p->type_id<34) {
                 const uint8_t *npc=campaign_npc(game,p->type_id);
                 /* C+2c724 tests bit zero of +31, including the exception
                    to the ordinary undead classification for type 8. */
-                if (npc && !(npc[0x31]&1)) bill.aura=0x54ffbc;
+                if (npc && (workspace->sense_enemies || !(npc[0x31]&1))) bill.aura=0x54ffbc;
             }
             if (workspace->sense_magic && p->kind==GD_PLACEMENT_OBJECT && campaign_magical_item(game,p->type_id))
                 bill.aura=0x67caff;
+            /* Read only live hostile placements. NPC_HIT alone does not
+               prove injury (the banshee and final encounter use it too). */
+            const NpcArea *area_state=workspace->encounter;
+            unsigned slot=i-scene->object_count;
+            if (area_state && slot<area_state->count && p->kind==GD_PLACEMENT_NPC &&
+                area_state->actors[slot].disposition==NPC_HOSTILE && area_state->actors[slot].hp>0 &&
+                p->type_id!=NPC_LIVING_WALL && p->type_id!=NPC_PYRE) {
+                bill.grounding=workspace->creature_detail;
+                bill.edge_colour=(p->type_id==NPC_WEREWOLF || p->type_id==NPC_ALBINO) ?
+                    0x929bb8 : p->type_id==4 || p->type_id==23 ? 0xb9afa2 : 0x969da4;
+                if (p->type_id==15 || p->type_id==20 || p->type_id==22)
+                    bill.edge_colour=0x819d9c;
+            }
             bill.phase=workspace->aura_phase;
+        }
+        if (bill.canopy && !bill.foliage && workspace && workspace->breeze && bill.depth>2) {
+            double phase=dx*bill.depth-dy*bill.lateral+camera->x;
+            bill.sway=workspace->breeze*(.42+.33*sin(workspace->wind_time*1.72+phase));
         }
         double height = bill.source_height*bill.texel_size;
         double top = screen_height(camera, &bill, bill.base+height*(bill.canopy ? 1+CANOPY_LIFT : 1));
@@ -779,21 +965,34 @@ void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *came
         bill.first = (int)fmax(0, ceil(top-0.5));
         bill.end = (int)fmin(camera->height, ceil(bottom-0.5));
         bill.shades = billboard_light(&bill, light);
+        /* Near projections can run off the DOS light table, giving
+           original foreground trees full noon colour even at midnight. */
+        if (workspace && workspace->canopy_shade && bill.canopy && !bill.foliage) {
+            unsigned lo=bill.shades&255, hi=bill.shades>>8, floor=workspace->canopy_shade;
+            if (workspace->grove_palette) bill.formation_palette=workspace->grove_palette;
+            bill.shades=(uint16_t)((lo<floor?floor:lo) | ((hi<floor?floor:hi)<<8));
+        }
         unsigned j = count++;
-        while (j && sorted[j-1].depth < bill.depth) { sorted[j] = sorted[j-1]; --j; }
+        /* Optional background trees must never cover a pickup or an actor. */
+        while (j) {
+            const Billboard *prev=&sorted[j-1];
+            bool background=workspace && workspace->grove_palette && !!prev->foliage!=!!bill.foliage;
+            if (background ? !bill.foliage : prev->depth>=bill.depth) break;
+            sorted[j--]=*prev;
+        }
         sorted[j] = bill;
     }
     /* Resource resolution and sorting must finish before workers share the frame. */
     const uint32_t *colors = game && palette < game->palette_count ? game->palettes[palette] : NULL;
     uint32_t trees[256];
     if (workspace && workspace->grove && colors)
-        for (unsigned i = 0; i < 256; ++i) trees[i] = tree_color(colors[i]);
+        for (unsigned i = 0; i < 256; ++i) trees[i] = workspace->grove_palette ? workspace->grove_palette[i] : tree_color(colors[i]);
     unsigned char parity[1024];
     if (camera->width <= sizeof parity)
         for (unsigned x = 0; x < camera->width; ++x) parity[x] = (x*256/camera->width)&1;
     SceneFrame frame = {sorted, count, camera, pixels, stride, walls, pitched_depth,
         workspace ? workspace->mist_edge : NULL, colors, trees,
-        camera->width <= sizeof parity ? parity : NULL, surface_depth};
+        camera->width <= sizeof parity ? parity : NULL, surface_depth, workspace && workspace->span_dither};
     if (workspace && workspace->dispatch) workspace->dispatch(workspace->context, draw_rows, &frame);
     else draw_rows(&frame, 0, camera->height);
     if (!workspace && sorted != local) free(sorted);

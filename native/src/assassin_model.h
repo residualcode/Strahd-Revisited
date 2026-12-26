@@ -1,4 +1,4 @@
-/* The model's cross sections, rebuilt from the player's
+/* The private M005B study's cross sections, rebuilt from the player's
    original directional images. No copied textures or model data. */
 #ifndef MIST_ASSASSIN_MODEL_H
 #define MIST_ASSASSIN_MODEL_H

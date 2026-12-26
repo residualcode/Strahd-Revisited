@@ -147,21 +147,24 @@ static void render_battle_magic(App *a,StrikeCanvas v,const SceneCamera *camera)
             }
         }
     }
-    if (a->level==29) for (unsigned i=0;i<a->trap.count;++i) {
-        double x=a->trap.x[i]/65536.,y=a->trap.y[i]/65536.;
+    unsigned lanes=a->level!=0 && a->level!=6 ? a->trap.count : 0;
+    for (unsigned i=0;i<lanes+a->bolt_count;++i) {
+        const SpellFlight *shot=i<lanes ? NULL : &a->bolts[i-lanes];
+        bool bolt=shot ? shot->spell!=SPELL_FIREBALL && shot->spell!=SPELL_FLAME_ARROW : a->trap.lightning[i];
+        double x=shot ? shot->x : a->trap.x[i]/65536.,y=shot ? shot->y : a->trap.y[i]/65536.;
         if (!line_to_entity(a,x,y,32,false)) continue;
         double dx=x-camera->x,dy=y-camera->y;
         double d=(dx*cos(camera->yaw)+dy*sin(camera->yaw)+camera->setback)*cos(camera->pitch);
         if (d<.1) continue;
-        v.x=v.width*.5+camera->focal*(dy*cos(camera->yaw)-dx*sin(camera->yaw))/d;
+        v.x=v.width*.5+camera->focal*(dx*sin(camera->yaw)-dy*cos(camera->yaw))/d;
         v.y=v.height*.5+scene_vertical_focal(camera)*tan(camera->pitch);
         v.scale=fmax(.3,fmin(2,2.1/d));
-        strike_line(&v,0,0,0,0,34,0xff3108,.24);
-        strike_line(&v,0,0,0,0,21,0xff6515,.8);
-        strike_line(&v,0,0,0,0,12,0xffed81,1);
+        strike_line(&v,0,0,0,0,34,bolt ? 0x324fbd : 0xff3108,.24);
+        strike_line(&v,0,0,0,0,21,bolt ? 0x70aaff : 0xff6515,.8);
+        strike_line(&v,0,0,0,0,12,bolt ? 0xe1faff : 0xffed81,1);
         for (int j=0;j<11;++j) {
             double a=2*PI*j/11+time*5,r=22+6*sin(time*13+j);
-            strike_line(&v,15*cos(a),15*sin(a),r*cos(a+.32),r*sin(a+.32),2,0xffb025,.85);
+            strike_line(&v,15*cos(a),15*sin(a),r*cos(a+.32),r*sin(a+.32),2,bolt ? 0x8edaff : 0xffb025,.85);
         }
     }
     if (a->enemy_fx.duration) {

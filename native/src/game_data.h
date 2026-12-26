@@ -47,6 +47,7 @@ typedef struct {
     uint32_t x_fixed, y_fixed; /* Raw unsigned 16.16 coordinates. */
     uint16_t type_id; /* On-disk ID before any runtime remapping. */
     uint16_t frame_offset; /* Runtime pose relative to its archive base frame. */
+    uint8_t pose_heading, pose_views; /* Runtime only. Zero views means a fixed frame. */
     GdPlacementKind kind;
     bool in_bounds;
     bool hidden; /* Runtime presentation state. */
@@ -59,7 +60,7 @@ typedef struct {
     uint16_t materials[4][64];
     uint16_t *stone_faces; /* Optional per-sector Stone Prophet wall panels. */
     int floor_slot, ceiling_slot;
-    unsigned sky_type, sky_color, floor_color, upper_height, music_track;
+    unsigned sky_type, sky_color, floor_color, upper_height, music_track, sprite_cutoff;
     int16_t rest_types[3]; /* D+258aa, in search order. */
     int16_t *plane_overrides; /* Positive floor slot + 1, negative ceiling slot + 1. */
     GdDoor *doors;
@@ -112,7 +113,11 @@ bool gd_entry(const GdArchive *archive, unsigned index, const uint8_t **bytes, s
 bool gd_dialogue_script(GameData *game, unsigned conversation, const uint8_t **bytes, size_t *size);
 bool gd_text(GameData *game, unsigned id, char *text, size_t capacity);
 bool gd_decode_image(GameData *game, unsigned image, uint8_t **pixels, unsigned *width, unsigned *height);
+bool gd_eyepatch(GameData *game, uint8_t **out);
+bool gd_barovia_sign(GameData *game, unsigned panel, uint8_t **out);
+bool gd_tome_page(GameData *game, unsigned fragments, uint8_t **out);
 bool gd_stone_handout(GameData *game, unsigned index, uint8_t **out);
+bool gd_portrait_layer(GameData *game, unsigned offset, unsigned x, unsigned y, uint8_t *base);
 bool gd_dialogue_image(GameData *game, unsigned offset, unsigned width, unsigned height, uint8_t **out);
 bool gd_decode_font(GameData *game, unsigned id, uint8_t **pixels, uint8_t widths[128],
                     unsigned *width, unsigned *height, uint8_t *transparent);

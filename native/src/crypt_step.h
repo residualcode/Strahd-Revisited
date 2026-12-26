@@ -7,17 +7,6 @@ static bool castle_plate(App *a, const GdCellEvent *trigger, const uint8_t *acti
         a->pending_cinematic = campaign_size(&a->campaign)+2;
         return true;
     }
-    if (level == 14 && group == 12 && count == 1 && actions[0] == 12 && actions[3] == 32) {
-        /* C+2d9fc checks each living race-5 character. This one has no seen flag. */
-        for (unsigned i = 0; i < campaign_size(&a->campaign); ++i) {
-            const CampaignMember *member = &a->campaign.party[i];
-            if (member->hp > 0 && member->race == 5 && campaign_roll(&a->campaign,1,2,0,0) == 1) {
-                offer_party_notice(a,717,0);
-                break;
-            }
-        }
-        return true;
-    }
     bool notice = level == 14 && group == 11;
     bool gate = (level == 12 && group == 4) || (level == 13 && group == 3)
              || (level == 14 && (group == 2 || group == 8));
@@ -48,7 +37,7 @@ static bool castle_plate(App *a, const GdCellEvent *trigger, const uint8_t *acti
     if (used && !world_state_commit(&a->world,updates,used)) return true;
     for (unsigned i = 0; i < used; ++i) apply_world_change(&a->map,updates+i);
     if (door && !blocked) toggle_door(a,door);
-    if (notice && offer_party_notice(a,698,147)) campaign_roll(&a->campaign,1,4,0,0);
+    if (notice) discovery_notice(a,19);
     return true;
 }
 
@@ -60,26 +49,15 @@ static bool castle_arrival(App *a, unsigned id) {
     return true;
 }
 
-/* Wall-contact portals on the western stair route. The stair into area 29
-   is behind the original material lock. Area 31 entrance uses the movie. */
+/* Paired castle transfers from the DOS wall-contact inventory. On the
+   east tower the two quarter-turns deliberately do not cancel. The
+   gate from area 31 still requires the preceding movie trigger. */
 static bool castle_stairs(unsigned level, unsigned dest, int x, int y) {
     switch (level) {
-    case 12:
-        return (dest == 31 && x == 22 && y == 12)
-            || (dest == 12 && ((x == 16 && (y == 22 || y == 23)) || ((x == 12 || x == 13) && y == 22)))
-            || (dest == 13 && ((x == 17 && y == 18) || (x == 3 && y == 33) || (x == 1 && y == 34)));
-    case 13:
-        return (dest == 12 && ((x == 17 && (y == 18 || y == 33)) || (x == 1 && y == 37)))
-            || (dest == 14 && x == 3 && y == 33);
-    case 14:
-        return (dest == 13 && x == 16 && y == 33)
-            || (dest == 9 && x == 3 && y == 33)
-            || (dest == 29 && x == 15 && y == 15);
-    case 9:
-        return (dest == 14 && x == 14 && y == 7)
-            || (dest == 9 && ((x == 1 && (y == 7 || y == 27 || y == 47))
-                           || (x == 14 && (y == 27 || y == 47 || y == 67))));
-    default:
-        return false;
+    case 12: return dest==12 || dest==13 || (dest==31 && x==22 && y==12);
+    case 13: return dest==12 || dest==14;
+    case 14: return dest==13 || dest==9 || (dest==29 && x==15 && y==15);
+    case 9: return dest==14 || dest==9;
+    default: return false;
     }
 }

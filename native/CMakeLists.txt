@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(MistEngine VERSION 0.3.0 LANGUAGES C)
-message(STATUS "MistEngine ${PROJECT_VERSION}-alpha")
+message(STATUS "MistEngine ${PROJECT_VERSION}-beta.1 RC4")
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
 add_executable(strahd-revisited src/main.c src/game_data.c src/original_tables.c src/world_state.c src/door_geometry.c src/scene.c src/campaign.c src/npc.c src/dialogue.c src/hud.c src/save.c src/audio.c src/xmidi.c src/music.c src/roland.c src/cinematic.c src/intro.c src/menu.c src/classic_input.c src/setup.c src/branding.c
@@ -11,9 +11,21 @@ add_executable(strahd-revisited src/main.c src/game_data.c src/original_tables.c
   src/stone_render.c src/stone_save.c src/stone_talk.c src/stone_temple.c src/stone_village.c
   src/stone_world.c src/unified.c
   vendor/emu8950/emu8950.c vendor/emu8950/emuadpcm.c)
-set_target_properties(strahd-revisited PROPERTIES OUTPUT_NAME MistEngine C_STANDARD 99 C_STANDARD_REQUIRED YES)
+set_target_properties(strahd-revisited PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES)
 target_link_libraries(strahd-revisited PRIVATE SDL3::SDL3)
+foreach(effect woodland-rain.wav midnight-bell.wav)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/${effect}")
+    add_custom_command(TARGET strahd-revisited POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${CMAKE_CURRENT_SOURCE_DIR}/assets/${effect}"
+              "$<TARGET_FILE_DIR:strahd-revisited>/${effect>")
+  endif()
+endforeach()
 if(WIN32)
+  set_target_properties(strahd-revisited PROPERTIES WIN32_EXECUTABLE TRUE)
+  if(MSVC)
+    target_link_options(strahd-revisited PRIVATE /ENTRY:mainCRTStartup)
+  endif()
   enable_language(RC)
   target_sources(strahd-revisited PRIVATE branding/MistEngine.rc)
   target_include_directories(strahd-revisited PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/branding")
@@ -26,7 +38,7 @@ if(APPLE)
     target_sources(strahd-revisited PRIVATE branding/MistEngine.icns)
     set_source_files_properties(branding/MistEngine.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     set_target_properties(strahd-revisited PROPERTIES MACOSX_BUNDLE TRUE
-      MACOSX_BUNDLE_ICON_FILE MistEngine.icns MACOSX_BUNDLE_GUI_IDENTIFIER org.mistengine.engine)
+      MACOSX_BUNDLE_ICON_FILE MistEngine.icns MACOSX_BUNDLE_GUI_IDENTIFIER local.strahd.revisited)
   endif()
   enable_language(OBJC)
   target_sources(strahd-revisited PRIVATE src/setup_macos.m)

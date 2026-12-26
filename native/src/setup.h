@@ -12,13 +12,19 @@ typedef struct {
 } AudioDefaults;
 
 /* Stored in this order as one optional, bounded preference record. */
-enum { FX_MASTER, FX_CRT, FX_VIGNETTE, FX_LIGHT, FX_FOG, FX_VOLUME, FX_MODELS, FX_SKY, FX_RENDERER, FX_COUNT };
+enum { FX_MASTER, FX_CRT, FX_VIGNETTE, FX_LIGHT, FX_FOG, FX_VOLUME, FX_MODELS, FX_SKY, FX_RENDERER,
+       FX_OUTDOORS, FX_ROADSIDE, FX_MOTION, FX_DISTANT, FX_ROOFS, FX_AIR, FX_LIGHTNING, FX_GOTHIC, FX_DETAIL, FX_WEAVE, FX_INTERIOR, FX_WEATHER, FX_CREATURE, FX_MISTS,
+       FX_CANOPY, FX_LITTER, FX_CHAPEL, FX_VAULT, FX_SEEP, FX_SPLASH, FX_PAVING, FX_ASH, FX_BELL, FX_ASSIST, FX_OBSERVE_KEY, FX_COUNT };
+enum { ASSIST_IMPROVED, ASSIST_ORIGINAL, ASSIST_EXACT };
+enum { OBSERVE_C, OBSERVE_V, OBSERVE_OFF };
+/* Zero is the default for an absent preference. Earlier parent gates still apply. */
+enum { BELL_WATCHER, BELL_SOLITARY, BELL_OFF };
 typedef struct { unsigned char value[FX_COUNT]; } GraphicsSettings;
 static inline unsigned graphics_max(unsigned index) {
 #ifndef MIST_METAL
     if (index == FX_RENDERER) return 1;
 #endif
-    static const unsigned char limit[FX_COUNT] = {1, 3, 3, 2, 2, 2, 1, 1, 2};
+    static const unsigned char limit[FX_COUNT] = {1, 3, 3, 2, 2, 2, 1, 1, 2, 2, 1, 1, 1, 1, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2};
     return index < FX_COUNT ? limit[index] : 0;
 }
 

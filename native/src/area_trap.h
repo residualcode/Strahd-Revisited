@@ -13,11 +13,13 @@ typedef struct {
     uint32_t y[AREA_TRAP_LIMIT];
     /* Area 29 reuses the type-0 projectile with a mobile source. */
     uint32_t x[AREA_TRAP_LIMIT];
+    bool lightning[AREA_TRAP_LIMIT];
     unsigned heading[AREA_TRAP_LIMIT];
 } AreaTrap;
 
 static inline bool area_trap_launch_at(AreaTrap *trap, uint32_t y) {
     if (trap->count >= AREA_TRAP_LIMIT) return false;
+    trap->lightning[trap->count]=false;
     trap->y[trap->count++] = y;
     return true;
 }

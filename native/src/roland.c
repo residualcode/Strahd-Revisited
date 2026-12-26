@@ -15,6 +15,7 @@
 #include "munt_abi.h"
 
 #include <SDL3/SDL.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -36,6 +37,25 @@ struct RolandMusic {
     unsigned rate;
     uint16_t note_channels;
 };
+
+static MuntReportVersion report_version(MuntReport report) {
+    (void)report;
+    return MUNT_REPORT_V0;
+}
+
+static void report_debug(void *context,const char *format,va_list args) {
+    (void)context;
+    /* Munt RhythmPart::noteOn reports an OFF or unavailable ROM timbre
+       here. Preserve every MIDI byte and all unrelated diagnostics. */
+    char message[1024];
+    vsnprintf(message,sizeof message,format,args);
+    static const char prefix[]="Rhythm: Attempted to play unmapped key ";
+    if (!strncmp(message,prefix,sizeof prefix-1))
+        SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO,"%s",message);
+    else fprintf(stderr,"Munt: %s\n",message);
+}
+
+static const MuntReportV0 reports={.version=report_version,.debug=report_debug};
 
 static bool bind_munt(MuntApi *api, SDL_SharedObject *library) {
 #define LOAD(name, result, ...) \
@@ -242,7 +262,7 @@ static bool select_roms(RolandMusic *music, RomScan *scan, bool cm32l, char *err
                  scan->truncated ? ". Found truncated size" : "", scan->unreadable ? ". Check read access" : "");
         return false;
     }
-    music->synth = music->api.create_context((MuntReport){0}, NULL);
+    music->synth = music->api.create_context((MuntReport){.v0=&reports}, NULL);
     if (!music->synth || !install_rom(music, control, 1, &music->control)
         || !install_rom(music, pcm, 2, &music->pcm)) {
         snprintf(error, size, "Munt rejected the identified control or PCM pair");

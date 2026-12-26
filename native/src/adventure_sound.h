@@ -49,7 +49,9 @@ static void adventure_sound(App *a, double dt) {
     a->sound_elapsed += fmin(dt,interval);
     if (a->sound_elapsed < interval) return;
     a->sound_elapsed -= interval;
-    audio_proximity(&a->audio,&a->game,sound_distance(a));
+    bool fighting = a->campaign.combat_tick < a->combat_score_until
+        && a->audio.music_track == a->map.music_track;
+    audio_proximity(&a->audio,&a->game,fighting ? 1 : sound_distance(a));
     if (sound_draw(a,1000) == 999) {
         int sample = ambient_sample(a);
         if (sample >= 0) audio_event(&a->audio,"ambient",(unsigned)sample,255,1,6);
@@ -62,7 +64,7 @@ static void dialogue_sound(App *a) {
     Audio *s = &a->audio;
     if (!s->enabled) return;
     Dialogue *d = &a->dialogue;
-    bool talking = d->stage != DIALOGUE_CLOSED && d->words != NULL;
+    bool talking = d->stage != DIALOGUE_CLOSED && (d->words || (d->party_portrait && d->voice_count));
     if (a->talk_sound.active && (!talking || d->conversation != a->talk_sound.conversation)) {
         if (a->joining_reply.words && a->joining_reply.stage == DIALOGUE_REPLY) {
             audio_cancel_speech(s);
@@ -103,6 +105,13 @@ static void dialogue_sound(App *a) {
         a->talk_sound.next = 0;
         audio_cancel_speech(s);
     }
-    if (a->talk_sound.next < d->voice_count && s->span >= s->voice.count)
-        audio_speech(s,&a->game,d->voices[a->talk_sound.next++]);
+    if (a->talk_sound.next < d->voice_count && s->span >= s->voice.count) {
+        unsigned clip=d->voices[a->talk_sound.next++];
+        /* DOS +17961 issues logical cues 50..53. On the Strahd CD the four
+           matching performances start at RES10 97 (INIT speech base +49).
+           Keep the script cue and single random draw intact. */
+        if (d->party_portrait && d->text_id>=351 && d->text_id<=354 &&
+            clip==a->game.speech_base+50+(d->text_id-351)) --clip;
+        audio_speech(s,&a->game,clip);
+    }
 }

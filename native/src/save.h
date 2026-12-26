@@ -14,12 +14,17 @@ typedef struct { unsigned area; GdPlacement placement; } DroppedItem;
 enum { CHART_AREAS = 32, CHART_SIDE = 128, CHART_BYTES = CHART_SIDE*CHART_SIDE/8 };
 enum { CHART_NOTES=64, CHART_LABEL=24 };
 typedef struct { uint8_t level,x,y; char label[CHART_LABEL+1]; } ChartNote;
+#include <stdlib.h>
+#include <string.h>
+#include "notebook.h"
 typedef struct {
     uint8_t *area[CHART_AREAS];
     unsigned count;
     ChartNote notes[CHART_NOTES];
 } Exploration;
 void exploration_free(Exploration *history);
+bool save_frame_trace(const char *,const char *,const char *,size_t,char [96]);
+bool save_combat_export(const char *,const char *,const char *,size_t,char [96]);
 bool save_map_image(const char *saves, const char *original, const char *stem, const void *png,
                     size_t length, char result[96]);
 
@@ -37,6 +42,7 @@ typedef struct {
     NpcWorld npcs;
     DroppedItem *drops;
     unsigned drop_count;
+    const Notebook *writing;
 } SavedAdventure;
 
 typedef enum {
@@ -56,6 +62,7 @@ const char *save_message(SaveResult result);
 SaveResult save_directory(const char *path, const char *original, bool create,
                           char resolved[SAVE_PATH_SIZE]);
 SaveSlot save_peek(const char *directory, unsigned slot, unsigned levels);
+SaveResult save_read_book(const char *,unsigned,GameData *,SavedAdventure *,Notebook *);
 SaveResult save_write(const char *directory, unsigned slot, bool overwrite,
                       GameData *game, SavedAdventure *state);
 SaveResult save_read(const char *directory, unsigned slot, GameData *game, SavedAdventure *out);

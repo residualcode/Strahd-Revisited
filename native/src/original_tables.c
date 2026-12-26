@@ -149,9 +149,13 @@ static int32_t signed32(const uint8_t *p) {
 }
 
 static void read_creation(OriginalTables *t, const uint8_t *data) {
-    static const unsigned groups[] = {0, 3, 4, 7, 8};
+    static const unsigned groups[] = {0, 3, 4, 7, 8, 1, 2, 5, 6, 9, 10, 11, 12, 13, 14};
     static const CreationClass classes[] = {
-        CREATE_FIGHTER, CREATE_CLERIC, CREATE_MAGE, CREATE_FIGHTER_CLERIC, CREATE_FIGHTER_MAGE
+        CREATE_FIGHTER, CREATE_CLERIC, CREATE_MAGE,
+        CREATE_FIGHTER_CLERIC, CREATE_FIGHTER_MAGE, CREATE_PALADIN,
+        CREATE_RANGER, CREATE_THIEF, CREATE_FIGHTER_THIEF,
+        CREATE_CLERIC_THIEF, CREATE_RANGER_CLERIC, CREATE_CLERIC_MAGE,
+        CREATE_MAGE_THIEF, CREATE_FIGHTER_MAGE_THIEF, CREATE_FIGHTER_MAGE_CLERIC,
     };
     for (unsigned race = 0; race < COUNT(t->creation_bounds); ++race) {
         for (unsigned i = 0; i < COUNT(groups); ++i) {
@@ -178,6 +182,18 @@ static void read_creation(OriginalTables *t, const uint8_t *data) {
 }
 
 static void read_adventure(OriginalTables *t, const uint8_t *data) {
+    /* CODE.2 D+7330. The pointer in each packed descriptor is data-relative.
+       These are the initial slots, also used by the stock Quick Start. */
+    for (unsigned i = 0; i < COUNT(t->container_size); ++i) {
+        const uint8_t *row = data + 0x7330 + 10*i;
+        unsigned offset = le32(row+5);
+        if (row[0] > ORIGINAL_CONTAINER_SLOTS || offset > 0x7330u - 2*row[0]) continue;
+        t->container_size[i] = row[0];
+        t->container_limit[i] = row[2];
+        t->container_kind[i] = row[4];
+        for (unsigned j = 0; j < row[0]; ++j)
+            t->container_items[i][j] = (int16_t)signed16(data+offset+2*j);
+    }
     for (unsigned i = 0; i < COUNT(t->xp_thresholds); ++i)
         for (unsigned j = 0; j < COUNT(t->xp_thresholds[i]); ++j)
             t->xp_thresholds[i][j] = le16(data+0x7d9c+40*i+2*j);
@@ -203,6 +219,7 @@ static void read_adventure(OriginalTables *t, const uint8_t *data) {
     memcpy(t->known_limit,data+0x6153,sizeof(t->known_limit));
     memcpy(t->missile_dice,data+0x66c8,sizeof(t->missile_dice));
     memcpy(t->mage_slots, data+0x6210, sizeof(t->mage_slots));
+    memcpy(t->paladin_slots, data+0x6350, sizeof(t->paladin_slots));
     memcpy(t->priest_slots, data+0x62b0, sizeof(t->priest_slots));
     memcpy(t->wisdom_bonus, data+0x6160+13*8, sizeof(t->wisdom_bonus));
     memcpy(t->intelligence_tiers, data+0x613f, sizeof(t->intelligence_tiers));

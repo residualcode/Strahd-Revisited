@@ -21,7 +21,8 @@ NpcDefinition npc_definition(const uint8_t *row, unsigned type) {
     def.initial_flags = row[0x38];
     def.movement_flags = row[0x39];
     /* Ordinary melee class. Special AI, scripted actors and wanderers keep their placements. */
-    def.supported = type < 0x22 && (row[0x38] & 0x30)
+    /* CODE.2 +2acf7 includes the Albino in the hostile set. */
+    def.supported = (type < 0x22 || type==NPC_ALBINO) && (row[0x38] & 0x30)
         && !(row[0x38] & 0x40) && def.hit_dice && row[0x1e] && row[0x1f]
         && def.directions == 8 && def.walk_frames > 0 && def.walk_frames <= 4
         && def.attack_frames == 3 && def.hit_frames == 1
@@ -55,9 +56,9 @@ NpcActor npc_actor_for_placement(const GameData *game, const GdPlacement *record
     actor.alternate_hit = (draw_seed & (UINT32_C(1) << 30)) != 0;
     if (!record->in_bounds) actor.def.supported = false;
     if (!actor.def.supported) actor.disposition = NPC_NONCOMBATANT;
-    else if (record->type_id==NPC_PYRE || record->type_id==NPC_HELLHOUND || record->type_id==NPC_LIVING_WALL) {
+    else if (record->type_id==NPC_ALBINO || record->type_id==NPC_PYRE || record->type_id==NPC_HELLHOUND || record->type_id==NPC_LIVING_WALL) {
         /* Use the same placement roll on new visits and upgrades. Rolling
-           these 77 extra records on the shared stream would change other
+           these extra records on the shared stream would change other
            enemies and combat rolls before a player even meets one. */
         Campaign roll={.random=record->record_offset*2654435761u+record->type_id};
         actor.hp=campaign_roll(&roll,actor.def.hit_dice,8,0,0);
@@ -128,6 +129,9 @@ void npc_world_free(NpcWorld *world) {
 bool npc_present(const NpcActor *actor, unsigned level, unsigned type, unsigned hour) {
     if (!actor->def.supported || actor->hp <= 0 || actor->disposition == NPC_RELEASED) return false;
     if (level == 29 && type == 8 && actor->disposition != NPC_HOSTILE) return false;
+    if (level==11 && (type==24 || type==26)) return hour<=4 || hour>=21;
+    /* CODE.2 +17ae9 and +17af8 share +17bb5 on western woods entry. */
+    if (level==24 && (type==NPC_WEREWOLF || type==NPC_ALBINO)) return hour<=4 || hour>=21;
     /* CODE.2+0x17b64 gates skeletal bats on the two road maps. */
     return type != 6 || (level != 25 && level != 26) || hour <= 4 || hour >= 21;
 }
@@ -200,7 +204,8 @@ bool npc_step_assassin(NpcActor *actor, uint32_t party_x, uint32_t party_y) {
     return false;
 }
 
-unsigned npc_frame(const NpcActor *actor, unsigned sector) {
+static unsigned pose_base(const NpcActor *actor, uint8_t *views) {
+    *views = 0;
     const NpcDefinition *def = &actor->def;
     if (def->directions == 1 && def->attack_frames == 6) {
         /* C+2b781, single-facing type 8. Sequence offsets are independent
@@ -217,26 +222,30 @@ unsigned npc_frame(const NpcActor *actor, unsigned sector) {
         default: return actor->gait;
         }
     }
-    sector = def->directions==1 ? 0 : sector & 7;
-    if (def->attack_frames==1 && !def->hit_frames) {
-        if (actor->phase==NPC_WINDUP) return def->walk_frames*def->directions;
-        if (actor->phase==NPC_COMMITTED) return def->walk_frames*def->directions+1;
-        return actor->gait*def->directions+sector;
-    }
-    if (actor->phase == NPC_IDLE) return actor->gait*def->directions + sector;
     unsigned base = def->directions*def->walk_frames;
-    if (actor->phase == NPC_HIT)
-        return base + def->attack_frames + (actor->alternate_hit ? def->attack_frames+1 : 0);
-    if (actor->phase == NPC_RECOVER) {
-        /* The committed pose lasts through the definition delay. The remaining
-           recovery retains the existing no-strike interval in a neutral pose. */
-        unsigned visible_ticks = def->delay < NPC_RECOVERY_TICKS ? def->delay+1 : NPC_RECOVERY_TICKS;
-        if (actor->wait <= NPC_RECOVERY_TICKS-visible_ticks)
-            return actor->gait*def->directions + sector;
+    if (def->attack_frames == 1 && !def->hit_frames) {
+        if (actor->phase == NPC_WINDUP) return base;
+        if (actor->phase == NPC_COMMITTED) return base+1;
+    } else {
+        if (actor->phase == NPC_HIT)
+            return base + def->attack_frames + (actor->alternate_hit ? def->attack_frames+1 : 0);
+        unsigned visible = def->delay < NPC_RECOVERY_TICKS ? def->delay+1 : NPC_RECOVERY_TICKS;
+        bool recovering = actor->phase == NPC_RECOVER && actor->wait <= NPC_RECOVERY_TICKS-visible;
+        if (actor->phase != NPC_IDLE && !recovering) {
+            if (def->directions == 8) *views = 3;
+            if (actor->phase == NPC_RECOVER || actor->phase == NPC_COMMITTED)
+                base += def->attack_frames + def->hit_frames;
+            return base;
+        }
     }
-    if (actor->phase == NPC_RECOVER || actor->phase == NPC_COMMITTED)
-        base += def->attack_frames + def->hit_frames;
-    return base + sector % 5 % 3;
+    if (def->directions == 8) *views = 8;
+    return actor->gait*def->directions;
+}
+
+unsigned npc_frame(const NpcActor *actor, unsigned sector) {
+    uint8_t views;
+    unsigned base = pose_base(actor, &views);
+    return base + npc_view_offset(views, sector & 7);
 }
 
 static unsigned viewing_sector(const GdPlacement *record, unsigned heading, double eye_x, double eye_y) {
@@ -245,8 +254,11 @@ static unsigned viewing_sector(const GdPlacement *record, unsigned heading, doub
     return (unsigned)lround(relative*4/PI) & 7u;
 }
 
-void npc_project_pose(const NpcActor *actor, GdPlacement *record, double eye_x, double eye_y) {
-    record->frame_offset = (uint16_t)npc_frame(actor, viewing_sector(record, actor->heading, eye_x, eye_y));
+void npc_project_pose(const NpcActor *actor, GdPlacement *record) {
+    /* Resolve the camera-dependent part at draw and pick time. A blocked
+       stride may legitimately change the heading during a windup. */
+    record->pose_heading = (uint8_t)actor->heading;
+    record->frame_offset = (uint16_t)pose_base(actor, &record->pose_views);
 }
 
 void animation_advance(AnimationClock *clock, double seconds) {
@@ -262,19 +274,6 @@ void npc_project_idle(GameData *game, GdMap *map, AnimationClock clock, double e
     for (unsigned i = 0; i < map->placement_count && map->placements[i].kind == GD_PLACEMENT_NPC; ++i) {
         GdPlacement *record = &map->placements[i];
         const uint8_t *def = campaign_npc(game, record->type_id);
-        /* CODE.2+1be83 dispatches ambient bats, rats and crows to
-           +1b649. Project the active gait only, without moving placements
-           or changing their lifetime. The saved clock uses 120 ms units. */
-        if (def && def[0x38] == 4 && (record->type_id == 75 || record->type_id == 76
-                                      || record->type_id == 81)) {
-            unsigned directions = def[0x18], frames = def[0x19];
-            if ((directions != 1 && directions != 8) || !frames || frames > 8) continue;
-            double seconds = clock.ticks*NPC_TICK_SECONDS + clock.remainder;
-            unsigned pose = (unsigned)fmod(floor((seconds+1e-10)/ENCOUNTER_SECONDS), frames);
-            unsigned sector = directions == 8 ? viewing_sector(record, record->raw[10] & 7u, eye_x, eye_y) : 0;
-            record->frame_offset = (uint16_t)(pose*directions + sector);
-            continue;
-        }
         /* The original stationary branch uses a pose table in the movement field. */
         if (!def || (def[0x38] & 0x7e) != 8 || !def[0x19] || def[0x19] > 8) continue;
         unsigned directions = def[0x18];
@@ -291,11 +290,28 @@ void npc_project_to_map(const NpcArea *area, GdMap *map, unsigned level,
                         double eye_x, double eye_y) {
     for (unsigned i = 0; i < area->count; ++i) {
         const NpcActor *actor = &area->actors[i];
-        if (!actor->def.supported) continue;
         GdPlacement *record = &map->placements[i];
+        if (wildlife_lifetime(record->type_id) && actor->def.initial_flags==4) {
+            unsigned frames=actor->def.walk_frames, dirs=actor->def.directions;
+            if (!frames || frames>8 || (dirs!=1 && dirs!=8)) continue;
+            record->hidden=actor->wildlife_tick==UINT8_MAX;
+            record->x_fixed=actor->x_fixed;
+            record->y_fixed=actor->y_fixed;
+            unsigned pose=actor->wildlife_tick ? (actor->wildlife_tick-1)%frames : 0;
+            unsigned sector=dirs==8 ? viewing_sector(record,actor->heading,eye_x,eye_y) : 0;
+            record->frame_offset=(uint16_t)(pose*dirs+sector);
+            continue;
+        }
+        if (record->in_bounds && village_walker(level,record->type_id,actor)) {
+            record->x_fixed=actor->x_fixed;
+            record->y_fixed=actor->y_fixed;
+            npc_project_pose(actor,record);
+            continue;
+        }
+        if (!actor->def.supported) continue;
         record->x_fixed = actor->x_fixed;
         record->y_fixed = actor->y_fixed;
         record->hidden = !npc_present(actor, level, record->type_id, area->entry_hour);
-        npc_project_pose(actor, record, eye_x, eye_y);
+        npc_project_pose(actor, record);
     }
 }

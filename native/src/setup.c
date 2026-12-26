@@ -6,6 +6,7 @@
 #include "branding.h"
 #include <SDL3/SDL.h>
 #include <stdlib.h>
+#include "graphics_menu.h"
 #include <string.h>
 
 #ifdef MISTENGINE_COCOA_EDIT_MENU
@@ -14,7 +15,7 @@ void setup_macos_picker_menu(bool show);
 
 enum { WIDTH = 1160, HEIGHT = 760 };
 enum {
-    STRAHD_GAME, STONE_GAME, MEN_GAME, GAME_FIELD, GAME_PICK, GAME_PASTE, ADVANCED, ORIGINAL_FIELD, ORIGINAL_PICK, CHECK_DATA, CLASSIC, ENHANCED,
+    STRAHD_GAME, STONE_GAME, MEN_GAME, GAME_FIELD, GAME_PICK, GAME_PASTE, ADVANCED, ORIGINAL_FIELD, ORIGINAL_PICK, CHECK_DATA, CLASSIC, ENHANCED, GRAPHICS,
     ADLIB, MT32, CM32L, ROM_FIELD, ROM_PICK, LIBRARY_FIELD, LIBRARY_PICK, QUICK, CREATE_PARTY, CANCEL, CONTINUE, CONTROLS
 };
 
@@ -27,6 +28,7 @@ static const SDL_FRect controls[CONTROLS] = {
     [ORIGINAL_FIELD] = {391, 251, 594, 34}, [ORIGINAL_PICK] = {997, 251, 123, 34},
     [CHECK_DATA] = {950, 294, 170, 29},
     [CLASSIC] = {391, 424, 358, 53}, [ENHANCED] = {761, 424, 359, 53},
+    [GRAPHICS] = {904, 25, 216, 45},
     [ADLIB] = {391, 506, 235, 34}, [MT32] = {638, 506, 235, 34}, [CM32L] = {885, 506, 235, 34},
     [ROM_FIELD] = {391, 566, 594, 35}, [ROM_PICK] = {997, 566, 123, 35},
     [LIBRARY_FIELD] = {391, 626, 594, 35}, [LIBRARY_PICK] = {997, 626, 123, 35},
@@ -53,6 +55,8 @@ typedef struct {
     SDL_Texture *illustration;
     const char *settings;
     Dialog *dialog;
+    GraphicsEditor editor;
+    bool graphics_open;
     int focus, hover;
     size_t cursor, anchor, scroll;
     bool advanced, dragging, install_ok, checked, ready, save_failed, use_legacy_profile;
@@ -127,6 +131,7 @@ static bool secondary(const Setup *setup) {
 
 static bool enabled(const Setup *setup, int control) {
     if (control >= STRAHD_GAME && control <= MEN_GAME) return setup->games != NULL;
+    if (control == GRAPHICS) return !secondary(setup);
     if (control == QUICK || control == CREATE_PARTY) return setup->games && setup->games->selected == GD_STONE;
     if (secondary(setup) && (control == ADVANCED || (control >= ADLIB && control <= LIBRARY_PICK))) return false;
     if (control == ORIGINAL_FIELD || control == ORIGINAL_PICK) return setup->advanced;
@@ -238,13 +243,29 @@ static void profile_card(SDL_Renderer *renderer, const Setup *setup, int id, con
     text(renderer,(int)r->x+34,(int)r->y+40,description,1,muted);
 }
 
+static SDL_Color setup_color(uint32_t c) {
+    return (SDL_Color){(c>>16)&255,(c>>8)&255,c&255,255};
+}
+static void setup_fill(void *r,int x,int y,int w,int h,uint32_t c) {
+    fill(r,x+100,y+80,w,h,setup_color(c));
+}
+static void setup_label(void *r,int x,int y,const char *s,int scale,uint32_t c) {
+    text(r,x+100,y+80,s,scale,setup_color(c));
+}
+
 static void render_setup(SDL_Renderer *renderer, const Setup *setup) {
+    if(setup->graphics_open) {
+        color(renderer,ink);
+        SDL_RenderClear(renderer);
+        gx_draw(&setup->editor,renderer,setup_fill,setup_label);
+        return;
+    }
     color(renderer,ink);
     SDL_RenderClear(renderer);
     if (setup->games) {
         fill(renderer,0,0,344,HEIGHT,panel);
         text(renderer,28,44,"MISTENGINE",4,paper);
-        text(renderer,28,92,"0.3.0-ALPHA",2,gold);
+        text(renderer,28,92,"0.3.0-BETA.1 RC4",2,gold);
         line(renderer,28,124,316,124,brass);
         GdGameId id = setup->games->selected;
         button(renderer,setup,STRAHD_GAME,"STRAHD'S POSSESSION",id == GD_STRAHD,false);
@@ -253,6 +274,7 @@ static void render_setup(SDL_Renderer *renderer, const Setup *setup) {
         if (setup->illustration)
             SDL_RenderTexture(renderer,setup->illustration,NULL,&(SDL_FRect){12,400,320,320});
     } else landscape(renderer, setup->illustration);
+    if (!secondary(setup)) button(renderer,setup,GRAPHICS,"GRAPHICS",false,false);
     text(renderer,391,37,"SET UP MISTENGINE",4,paper);
     text(renderer,391,86,"SELECT YOUR INSTALLED DOS GAME FOLDER TO BEGIN.",2,muted);
     line(renderer,391,116,1120,116,edge);
@@ -638,6 +660,10 @@ static bool normalize_paths(SetupPreferences *value) {
 static int activate(Setup *setup, int id, const char *settings) {
     if (!enabled(setup,id)) return -1;
     switch (id) {
+    case GRAPHICS:
+        gx_begin(&setup->editor,setup->prefs->graphics,NULL);
+        setup->graphics_open=true;
+        break;
     case STRAHD_GAME: case STONE_GAME: case MEN_GAME: {
         GameSetup *games = setup->games;
         invalidate(setup,SETUP_GAME);
@@ -710,6 +736,10 @@ static int handle_event(Setup *setup, SDL_Renderer *renderer, SDL_Event event, c
     }
     if (event.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) setup->hover = -1;
     if (setup->dialog) return -1;
+    if (setup->graphics_open) {
+        if (gx_event(&setup->editor,&setup->prefs->graphics,renderer,event)) setup->graphics_open=false;
+        return -1;
+    }
     if (event.type == SDL_EVENT_MOUSE_MOTION && SDL_ConvertEventToRenderCoordinates(renderer,&event)) {
         setup->hover = hit(setup,event.motion.x,event.motion.y);
         if (setup->dragging && (event.motion.state & SDL_BUTTON_LMASK))

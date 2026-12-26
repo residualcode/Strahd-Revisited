@@ -20,10 +20,10 @@ static bool chart_seen(const App *a, unsigned x, unsigned y) {
 /* Record the near field from the party, independently of display width,
    frame rate and graphical effects. A ray ends on its first solid cell.
    A closed corner must not reveal the diagonal cell behind it. */
-static bool chart_visible(const App *a, int tx, int ty) {
+static bool chart_ray(const App *a, int tx, int ty, double ox, double oy, bool preview) {
     int x=(int)a->x, y=(int)a->y;
     int sx=tx<x ? -1 : 1, sy=ty<y ? -1 : 1;
-    double dx=fabs(tx+0.5-a->x), dy=fabs(ty+0.5-a->y);
+    double dx=fabs(tx+ox-a->x), dy=fabs(ty+oy-a->y);
     while (x!=tx || y!=ty) {
         double u=fabs(x+(sx>0)-a->x)*dy, v=fabs(y+(sy>0)-a->y)*dx;
         if (x==tx) y+=sy;
@@ -34,28 +34,70 @@ static bool chart_visible(const App *a, int tx, int ty) {
             y+=sy;
         } else if (u<v) x+=sx;
         else y+=sy;
-        if ((x!=tx || y!=ty) && blocked(a,x,y)) return false;
+        if ((x!=tx || y!=ty) && blocked(a,x,y) &&
+            (preview || !(a->map.cells[y*a->map.width+x]&0x800) || !campaign_senses(&a->campaign,TRUE_SIGHT)))
+            return false;
     }
     return true;
 }
 
-static void chart_observe(App *a) {
+static bool chart_visible(const App *a, int tx, int ty) {
+    /* A preview is only a patch of visible, ordinary floor. Never use
+       True Sight to extend a preview through an undiscovered wall. */
+    if (material(a,tx,ty) || (a->map.cells[ty*a->map.width+tx]&0x800)) return false;
+    if (chart_ray(a,tx,ty,.5,.5,true)) return true;
+    /* A doorway can expose the near edge of a cell without exposing
+       its centre. Still trace the complete path for every sample. */
+    if (a->profile!=PROFILE_ENHANCED) return false;
+    return chart_ray(a,tx,ty,.15,.15,true) || chart_ray(a,tx,ty,.85,.15,true)
+        || chart_ray(a,tx,ty,.15,.85,true) || chart_ray(a,tx,ty,.85,.85,true);
+}
+
+/* Only the original discovery bits participate in secret checks, rest,
+   markers and saves. Rebuild the fringe from the current view only. */
+static bool chart_mapped(const App *a,unsigned x,unsigned y) {
+    if (chart_seen(a,x,y)) return true;
+    if (a->profile!=PROFILE_ENHANCED || a->level>=CHART_AREAS ||
+        x>=a->map.width || y>=a->map.height || x>=CHART_SIDE || y>=CHART_SIDE) return false;
+    unsigned bit=y*CHART_SIDE+x;
+    const uint8_t *bits=a->chart_edge[a->level];
+    return bits && (bits[bit/8] & (1u<<(bit%8)));
+}
+
+static void chart_observe_field(App *a,bool preview) {
     if (!a->campaign.active || !a->map.cells || a->level>=CHART_AREAS) return;
     int cx=(int)a->x, cy=(int)a->y;
     double ux=cos(a->yaw), uy=sin(a->yaw);
     chart_visit(a,cx,cy);
-    enum { RANGE=10 };
-    for (int x=cx-RANGE; x<=cx+RANGE; ++x) for (int y=cy-RANGE; y<=cy+RANGE; ++y) {
+    bool wide=preview && a->profile==PROFILE_ENHANCED;
+    if (a->chart_edge[a->level]) memset(a->chart_edge[a->level],0,CHART_BYTES);
+    int range=wide ? 11 : 10;
+    for (int x=cx-range; x<=cx+range; ++x) for (int y=cy-range; y<=cy+range; ++y) {
         if ((unsigned)x>=a->map.width || (unsigned)y>=a->map.height || chart_seen(a,x,y)) continue;
         double dx=x+0.5-a->x, dy=y+0.5-a->y;
         double forward=dx*ux+dy*uy;
         /* The walls directly beside a narrow doorway frame the view. */
         bool adjacent = abs(x-cx)+abs(y-cy)==1 && material(a,x,y) && forward>=-0.5;
-        if (!adjacent && (forward<=0 || dx*dx+dy*dy>RANGE*RANGE ||
-                          fabs(dy*ux-dx*uy)>forward*128/175+0.5)) continue;
-        if (chart_visible(a,x,y)) chart_visit(a,x,y);
+        double d2=dx*dx+dy*dy, side=fabs(dy*ux-dx*uy)-forward*128/175;
+        if ((adjacent || (forward>0 && d2<=100 && side<=.5)) && chart_ray(a,x,y,.5,.5,false)) {
+            chart_visit(a,x,y);
+            continue;
+        }
+        if (!wide || x>=CHART_SIDE || y>=CHART_SIDE || forward<-.45 || d2>121 ||
+            side>1.05 || chart_mapped(a,x,y) || !chart_visible(a,x,y)) continue;
+        uint8_t **bits=&a->chart_edge[a->level];
+        if (!*bits) *bits=calloc(CHART_BYTES,1);
+        unsigned bit=y*CHART_SIDE+x;
+        if (*bits) (*bits)[bit/8]|=1u<<(bit%8);
     }
 }
+
+static void chart_observe(App *a) {
+    chart_observe_field(a,true);
+}
+
+/* Zero is reserved for the initial profile default. */
+enum { CHART_FIT=-1 };
 
 static void chart_center(App *a) {
     a->map_x=(int)a->y;
@@ -93,6 +135,7 @@ static void open_chart(App *a, SDL_Window *window) {
     capture(a,window,false);
     chart_observe(a);
     chart_center(a);
+    a->chart_hover_x=a->chart_hover_y=-1;
     if (!a->map_zoom) a->map_zoom=a->profile==PROFILE_CLASSIC ? 1 : 2;
     a->map_result[0]=0;
     a->help=false;
@@ -162,19 +205,70 @@ static void chart_legend(Chart *c,int left,int top) {
 
 /* The right three columns of each 8x8 RES0 symbol are transparent
    padding. Five VGA columns by eight scanlines display nearly square. */
-enum { CHART_DX=5, CHART_DY=8 };
+enum { CHART_DX=5, CHART_DY=8, CHART_UNIT=32 };
+
+/* Keep fractional tile edges so even the 128-square maps have distinct,
+   clickable cells. The display, pins and mouse share this transform. */
+typedef struct { int x,y,scale; } ChartGrid;
+
+static int chart_edge(int index,int pitch,int scale) {
+    return index*pitch*scale/CHART_UNIT;
+}
+
+static ChartGrid chart_grid(const App *a) {
+    int z=a->map_zoom;
+    if (z!=CHART_FIT)
+        return (ChartGrid){122-z*CHART_DX*a->map_x-z*CHART_DX/2,
+                           200-z*CHART_DY*a->map_y-z*CHART_DY/2,z*CHART_UNIT};
+    /* Keep all four corners clear of the pan buttons and status line. */
+    int s=18;
+    while (s>1 && (chart_edge(a->map.height,CHART_DX,s)>208 ||
+                   chart_edge(a->map.width,CHART_DY,s)>300)) --s;
+    return (ChartGrid){122-chart_edge(a->map.height,CHART_DX,s)/2,
+                       200-chart_edge(a->map.width,CHART_DY,s)/2,s};
+}
+
+static SDL_Rect chart_rect(ChartGrid g,int col,int row) {
+    int x=chart_edge(col,CHART_DX,g.scale), y=chart_edge(row,CHART_DY,g.scale);
+    return (SDL_Rect){g.x+x,g.y+y,chart_edge(col+1,CHART_DX,g.scale)-x,
+                                 chart_edge(row+1,CHART_DY,g.scale)-y};
+}
+
+static void chart_tile(Chart *c,SDL_Rect r,int symbol) {
+    if (r.w>=CHART_DX) {
+        chart_blit(c,r.x,r.y,52,symbol,8,8);
+        return;
+    }
+    /* Project every opaque pixel so small features such as the two-pixel
+       item symbols survive reduction. The last three columns are padding. */
+    const uint8_t *src=c->app->map_art[0]+64*symbol;
+    for (int j=0;j<CHART_DY;++j) for (int i=0;i<CHART_DX;++i) {
+        unsigned ink=src[8*j+i];
+        if (ink!=254) c->pixels[(r.y+j*r.h/CHART_DY)*c->w+r.x+i*r.w/CHART_DX]=c->pal[ink];
+    }
+}
 
 static bool chart_wall(const App *a, int x, int y) {
     return chart_seen(a,x,y) && material(a,x,y)!=0;
 }
 
+/* CODE.2 +1558 and +9b0 distinguish charted floor from an
+   unseen tile, including when that unseen tile borders known rock. */
+static bool chart_floor(const App *a, int x, int y) {
+    if (!chart_seen(a,x,y)) return false;
+    unsigned mat=material(a,x,y);
+    return !mat || a->map.materials[0][mat]==0x93;
+}
+
 static int chart_symbol(const App *a, int x, int y) {
     unsigned cell=a->map.cells[y*a->map.width+x];
-    if ((cell&0x1800)!=0x0800 && active_door(a,x,y)>=0)
+    if (chart_seen(a,x,y) && (cell&0x1800)!=0x0800 && active_door(a,x,y)>=0)
         return chart_wall(a,x,y-1) || chart_wall(a,x,y+1) ? 43 : 42;
     if (!(cell&63)) return 47;
-    /* N E S W connections are limited to discovered wall cells.
-       Secret walls use the same symbols as ordinary walls. */
+    if ((cell&0x800) && chart_seen(a,x,y) && !chart_floor(a,x,y)
+        && ((chart_floor(a,x-1,y) && chart_floor(a,x+1,y))
+         || (chart_floor(a,x,y-1) && chart_floor(a,x,y+1)))) return 51;
+    /* Otherwise use the normal silhouette until both sides are known. */
     static const int wall[16]={6,6,12,4,15,1,2,7,14,5,0,10,3,9,8,11};
     unsigned mask=chart_wall(a,x-1,y) | (chart_wall(a,x,y+1)<<1)
                  | (chart_wall(a,x+1,y)<<2) | (chart_wall(a,x,y-1)<<3);
@@ -202,26 +296,97 @@ static int chart_marker(App *a, const GdPlacement *p) {
 
 /* North is -X and east is +Y on the heading strip. Paint the party
    last so neighboring cells cannot erase its direction indicator. */
-static void chart_cells(Chart *c,int cx,int cy,int left,int top,int right,int bottom) {
+/* The v18 chart remembers squares, not named links. Require BOTH
+   the source and exact landing square, never just a visited region.
+   Hidden floor triggers without a visible threshold are not landmarks. */
+static int chart_destination(App *a,int x,int y) {
+    if (a->profile!=PROFILE_ENHANCED || !chart_seen(a,x,y)) return -1;
+    const GdCellEvent *e=gd_cell_event(&a->map,x,y);
+    unsigned dest,tx,ty;
+    if (e && e->raw[0]==8 && (e->raw[6]!=a->level ||
+        (a->level==VISTANI_TAVERN_LEVEL && x==15 && (y==5 || y==21))) &&
+        (a->map.cells[y*a->map.width+x]&0x1800)==0x1000 && material(a,x,y)) {
+        dest=e->raw[6]; tx=e->raw[7]; ty=e->raw[8];
+    } else if (a->level==5 && x==55 && y==9 && campaign_flag(&a->campaign,146)) {
+        dest=24; tx=38; ty=55;
+    } else if ((a->level==23 && x==11 && y==43) ||
+               (a->level==10 && x==49 && y==94 && campaign_flag(&a->campaign,194))) {
+        const GdPlacement *hatch=hatch_at(&a->map,x,y);
+        if (!hatch || hatch->frame_offset!=1) return -1;
+        if (a->level==23) { dest=19; tx=3; ty=10; }
+        else { dest=6; tx=6; ty=62; }
+    } else return -1;
+    if (dest>=CHART_AREAS || tx>=CHART_SIDE || ty>=CHART_SIDE) return -1;
+    const uint8_t *bits=a->history.area[dest];
+    unsigned bit=ty*CHART_SIDE+tx;
+    return bits && (bits[bit/8]&(1u<<(bit%8))) ? (int)dest : -1;
+}
+
+static void chart_hover(App *a,int x,int y) {
+    ChartGrid g=chart_grid(a);
+    a->chart_hover_x=a->chart_hover_y=-1;
+    if (x<5 || x>=240 || y<48 || y>=360 || x<g.x || y<g.y) return;
+    a->chart_hover_x=((y-g.y+1)*CHART_UNIT-1)/(g.scale*CHART_DY);
+    a->chart_hover_y=((x-g.x+1)*CHART_UNIT-1)/(g.scale*CHART_DX);
+}
+
+/* Inset gold arch on the existing paper. The reduced chart only has
+   room for a pin. Draw beneath objects, the party and handwritten notes. */
+static void chart_arch(Chart *c,SDL_Rect r) {
+    for (int j=0;j<r.h;++j) for (int i=0;i<r.w;++i) {
+        int u=i*5/r.w, v=j*8/r.h;
+        if (!v || v==7 || ((u==0 || u==4) && v<3)) continue;
+        bool rim=u==0 || u==4 || v==1 || (v==2 && u!=2);
+        c->pixels[(r.y+j)*c->w+r.x+i]=rim || r.w<3 ? 0xfff7ce79u : 0xff522023u;
+    }
+}
+
+static void chart_cells(Chart *c,ChartGrid g,int left,int top,int right,int bottom,bool preview) {
     App *a=c->app;
-    int z=c->zoom, w=z*CHART_DX, h=z*CHART_DY;
     for (int x=0;x<(int)a->map.width;++x) for (int y=0;y<(int)a->map.height;++y) {
-        int u=cx+w*y,v=cy+h*x;
-        if (u<left || u+w>right || v<top || v+h>bottom || !chart_seen(a,x,y)) continue;
+        if (!(preview ? chart_mapped(a,x,y) : chart_seen(a,x,y))) continue;
+        SDL_Rect r=chart_rect(g,y,x);
+        if (r.x<left || r.x+r.w>right || r.y<top || r.y+r.h>bottom) continue;
+        if (!chart_seen(a,x,y)) {
+            /* No adjacency inference, terrain variants, destination or
+               decoration derived from uncharted cell data. */
+            chart_tile(c,r,a->level==23 ? 46 : 45);
+            continue;
+        }
         int symbol=chart_symbol(a,x,y);
         if (symbol==47) symbol=a->level==23 ? 46 : 45;
-        chart_blit(c,u,v,52,symbol,8,8);
+        chart_tile(c,r,symbol);
+        if (chart_destination(a,x,y)>=0) chart_arch(c,r);
+        /* Stipple the floor below markers. Use only the shared copse
+           field, never enemy positions, triggers or undiscovered walls. */
+        const Woodland *region=active_woods(a);
+        if (region && effect(a,FX_OUTDOORS)==2 && (symbol==45 || symbol==46)
+            && plane_patch(&a->map,x,y)<=0) {
+            unsigned seed=grove_seed((unsigned)(x+64)*997+(unsigned)(y+64));
+            unsigned copse=grove_seed((unsigned)(x+64)/4*997+(unsigned)(y+64)/4);
+            bool fringe=x<=2 || y<=2 || x>=(int)a->map.width-3 || y>=(int)a->map.height-3;
+            if (seed%100 < (fringe ? region->fringe : region->density+copse%region->variation)) {
+                for (int j=0;j<r.h;++j) for (int i=0;i<r.w;++i) {
+                    uint32_t *p=c->pixels+(r.y+j)*c->w+r.x+i;
+                    bool fleck=r.w>=4 && i>0 && j>0 && (seed+i*3+j*5)%11<2;
+                    *p=sky_mix(*p,fleck ? 0xff829959u : 0xff203728u,fleck ? 130 : 94);
+                }
+            }
+        }
     }
     for (unsigned i=0;i<a->map.placement_count;++i) {
         const GdPlacement *p=a->map.placements+i;
-        int u=cx+w*(int)(p->y_fixed>>16), v=cy+h*(int)(p->x_fixed>>16);
-        if (u<left || u+w>right || v<top || v+h>bottom) continue;
+        if (!p->in_bounds) continue;
+        SDL_Rect r=chart_rect(g,p->y_fixed>>16,p->x_fixed>>16);
+        if (r.x<left || r.x+r.w>right || r.y<top || r.y+r.h>bottom) continue;
         int marker=chart_marker(a,p);
-        if (marker>=0) chart_blit(c,u,v,52,marker,8,8);
+        if (marker>=0) chart_tile(c,r,marker);
     }
-    int u=cx+w*(int)a->y, v=cy+h*(int)a->x;
+    SDL_Rect party=chart_rect(g,(int)a->y,(int)a->x);
+    int u=party.x,v=party.y,w=party.w,h=party.h,z=c->zoom;
     if (u<left || u+w>right || v<top || v+h>bottom) return;
-    chart_blit(c,u+z,v+z,52,52,8,8);
+    if (g.scale<CHART_UNIT) chart_blit(c,u+w/2-1,v+h/2-3,52,52,8,8);
+    else chart_blit(c,u+z,v+z,52,52,8,8);
     double dx=sin(a->yaw)*0.625,dy=cos(a->yaw);
     for (int i=3*z;i<=11*z;++i) {
         int px=u+w/2+(int)lround(dx*i), py=v+h/2+(int)lround(dy*i);
@@ -260,19 +425,47 @@ static void chart_frame(Chart *c) {
     for (int i=0;i<2;++i) chart_blit(c,240+64*i,285,55,i,16,115);
 }
 
-/* Labels belong to the save and to a discovered tile, never to the
-   underlying map archive. Screen X corresponds to increasing world Y. */
-static unsigned chart_note(const App *a) {
-    for (unsigned i=0;i<a->history.count;++i) {
-        const ChartNote *n=a->history.notes+i;
-        if (n->level==a->level && n->y==a->map_x && n->x==a->map_y) return i;
+/* Keep the viewport fixed while editing an off-centre tile. Notes never
+   mark terrain explored. Screen columns correspond to increasing world Y. */
+static unsigned chart_total(const App *a) {
+    return a->history.count+(a->profile==PROFILE_ENHANCED?a->book.note_count:0);
+}
+static const ChartNote *chart_at(const App *a,unsigned i) {
+    return i<a->history.count ? a->history.notes+i : a->book.pins+(i-a->history.count);
+}
+
+static unsigned chart_note(const App *a, int col, int row) {
+    for (unsigned i=0;i<chart_total(a);++i) {
+        const ChartNote *n=chart_at(a,i);
+        if (n->level==a->level && n->y==col && n->x==row) return i;
     }
-    return a->history.count;
+    return chart_total(a);
+}
+
+static void chart_begin_note(App *a, SDL_Window *window, int col, int row) {
+    if ((unsigned)col>=a->map.height || (unsigned)row>=a->map.width ||
+        col>=CHART_SIDE || row>=CHART_SIDE || a->level>=CHART_AREAS) return;
+    unsigned i=chart_note(a,col,row);
+    if (a->profile!=PROFILE_ENHANCED && i==CHART_NOTES) {
+        snprintf(a->map_result,sizeof a->map_result,"MAP NOTES FULL");
+        return;
+    }
+    if (window && !SDL_StartTextInput(window)) return;
+    a->note_col=col;
+    a->note_row=row;
+    a->note_edit=true;
+    a->map_result[0]=0;
+    snprintf(a->note_text,sizeof a->note_text,"%s",i<chart_total(a) ? chart_at(a,i)->label : "");
 }
 
 static void chart_input(App *a,const char *s) {
     size_t len=strlen(a->note_text);
     if (!a->note_edit) return;
+    if (a->profile==PROFILE_ENHANCED && strlen(s)>CHART_LABEL-len) {
+        snprintf(a->map_result,sizeof a->map_result,"24 LETTER LIMIT");
+        return;
+    }
+    a->map_result[0]=0;
     for (;*s && len<CHART_LABEL;++s)
         if (*s>=32 && *s<=126) a->note_text[len++]=*s;
     a->note_text[len]=0;
@@ -280,34 +473,28 @@ static void chart_input(App *a,const char *s) {
 
 static void chart_edit(App *a,SDL_Window *window,SDL_Keycode key) {
     Exploration *h=&a->history;
-    unsigned i=chart_note(a);
-    if (!a->note_edit) {
-        if (!chart_seen(a,a->map_y,a->map_x)) {
-            snprintf(a->map_result,sizeof a->map_result,"CHOOSE EXPLORED TERRAIN");
-            return;
-        }
-        if (i==CHART_NOTES) {
-            snprintf(a->map_result,sizeof a->map_result,"MAP NOTES FULL");
-            return;
-        }
-        if (window && !SDL_StartTextInput(window)) return;
-        a->note_edit=true;
-        snprintf(a->note_text,sizeof a->note_text,"%s",i<h->count ? h->notes[i].label : "");
-        return;
-    }
+    unsigned i=chart_note(a,a->note_col,a->note_row);
     size_t len=strlen(a->note_text);
     if (key==SDLK_BACKSPACE && len) a->note_text[len-1]=0;
     if (key==SDLK_DELETE) a->note_text[0]=0;
     if (key!=SDLK_ESCAPE && key!=SDLK_RETURN && key!=SDLK_KP_ENTER) return;
     if (key!=SDLK_ESCAPE) {
         while (len && a->note_text[len-1]==' ') a->note_text[--len]=0;
-        if (!len && i<h->count) {
-            --h->count;
-            h->notes[i]=h->notes[h->count];
-        } else if (len && i<CHART_NOTES) {
-            if (i==h->count) ++h->count;
-            h->notes[i]=(ChartNote){.level=a->level,.x=a->map_y,.y=a->map_x};
-            memcpy(h->notes[i].label,a->note_text,len);
+        ChartNote n={.level=a->level,.x=a->note_row,.y=a->note_col};
+        memcpy(n.label,a->note_text,len);
+        if (i<h->count) {
+            if (len) h->notes[i]=n;
+            else h->notes[i]=h->notes[--h->count];
+        } else if (i<chart_total(a)) {
+            unsigned k=i-h->count;
+            if (len) a->book.pins[k]=n;
+            else a->book.pins[k]=a->book.pins[--a->book.note_count];
+        } else if (len) {
+            if (h->count<CHART_NOTES) h->notes[h->count++]=n;
+            else if (a->profile!=PROFILE_ENHANCED || !book_pin(&a->book,n)) {
+                snprintf(a->map_result,sizeof a->map_result,"NOTE STORAGE FULL");
+                return;
+            }
         }
     }
     if (window) SDL_StopTextInput(window);
@@ -318,23 +505,30 @@ static void chart_edit(App *a,SDL_Window *window,SDL_Keycode key) {
 static void draw_chart(App *a) {
     Chart c={a,a->classic_frame,320,400,a->game.palettes[a->palette],1};
     chart_paper(&c);
-    int z=c.zoom=a->map_zoom;
-    chart_cells(&c,122-z*CHART_DX*a->map_x-z*CHART_DX/2,200-z*CHART_DY*a->map_y-z*CHART_DY/2,5,48,240,360);
+    ChartGrid g=chart_grid(a);
+    int z=a->map_zoom;
+    if (z!=CHART_FIT) c.zoom=z;
+    chart_cells(&c,g,5,48,240,360,true);
     c.zoom=1;
-    for (unsigned i=0;i<a->history.count;++i) {
-        const ChartNote *n=a->history.notes+i;
-        if (n->level!=a->level || !chart_seen(a,n->x,n->y)) continue;
-        int x=122+(n->y-a->map_x)*z*CHART_DX, y=200+(n->x-a->map_y)*z*CHART_DY;
-        if (x>=9 && x<236 && y>=52 && y<356)
-            for (int j=-2;j<=2;++j) {
-                c.pixels[(y+j)*320+x]=c.pal[0x1b];
-                c.pixels[y*320+x+j]=c.pal[0x1b];
-            }
+    for (unsigned i=0;i<chart_total(a);++i) {
+        const ChartNote *n=chart_at(a,i);
+        if (n->level!=a->level) continue;
+        SDL_Rect r=chart_rect(g,n->y,n->x);
+        int x=r.x+r.w/2, y=r.y+r.h/2;
+        int radius=z==CHART_FIT ? 1 : 2;
+        for (int j=-radius;j<=radius;++j) {
+            if (x>=5 && x<240 && y+j>=48 && y+j<360) c.pixels[(y+j)*320+x]=c.pal[0x1b];
+            if (x+j>=5 && x+j<240 && y>=48 && y<360) c.pixels[y*320+x+j]=c.pal[0x1b];
+        }
     }
     if (a->map_x!=(int)a->y || a->map_y!=(int)a->x || a->note_edit) {
-        int dx=z*CHART_DX/2+1, dy=z*CHART_DY/2+1;
+        SDL_Rect r=chart_rect(g,a->note_edit ? a->note_col : a->map_x,
+                                a->note_edit ? a->note_row : a->map_y);
+        int x=r.x+r.w/2,y=r.y+r.h/2;
+        int dx=r.w/2+1, dy=r.h/2+1;
         for (int j=-dy;j<=dy;++j) for (int k=-dx;k<=dx;++k)
-            if (abs(k)==dx || abs(j)==dy) c.pixels[(200+j)*320+122+k]=c.pal[0x1b];
+            if ((abs(k)==dx || abs(j)==dy) && x+k>=5 && x+k<240 && y+j>=48 && y+j<360)
+                c.pixels[(y+j)*320+x+k]=c.pal[0x1b];
     }
     chart_frame(&c);
     char title[128];
@@ -343,18 +537,35 @@ static void draw_chart(App *a) {
     for (const unsigned char *p=(const unsigned char *)title; *p; ++p)
         if (*p<128) width+=a->map_widths[*p];
     chart_text(&c,width<220 ? (244-width)/2 : 10,35,236,title);
-    unsigned note=chart_note(a);
+    unsigned note=a->note_edit ? chart_note(a,a->note_col,a->note_row) : chart_note(a,a->map_x,a->map_y);
+    int dest=chart_destination(a,a->chart_hover_x,a->chart_hover_y);
+    if (dest<0) dest=chart_destination(a,a->map_y,a->map_x);
     if (a->note_edit) {
         char line[48];
-        snprintf(line,sizeof line,"TEXT  %s_",a->note_text);
-        chart_text(&c,9,360,240,line);
-    } else if (!*a->map_result && note<a->history.count)
-        chart_text(&c,9,360,240,a->history.notes[note].label);
+        snprintf(line,sizeof line,"%s  %s_",*a->map_result?a->map_result:"TEXT",a->note_text);
+        /* Scroll the edit line to keep the insertion point visible. */
+        const char *visible=line;
+        if (a->profile==PROFILE_ENHANCED) {
+            int advance=0;
+            for (const char *q=line;*q;++q) advance+=a->map_widths[(unsigned char)*q&127];
+            while (*visible && advance+8>231) advance-=a->map_widths[(unsigned char)*visible++&127];
+        }
+        chart_text(&c,9,360,240,visible);
+    } else if (!*a->map_result && note<chart_total(a))
+        chart_text(&c,9,360,240,chart_at(a,note)->label);
+    else if (!*a->map_result && dest>=0 && gd_text(&a->game,621+dest,title,sizeof title)) {
+        for (char *p=title;*p;++p) if (*p=='#') *p=' ';
+        chart_text(&c,9,360,240,(unsigned)dest==a->level ? "BLOOD O' THE VINE  STAIRS" : title);
+    }
     else if (!strncmp(a->map_result,"Maps/",5)) chart_text(&c,8,360,240,a->map_result);
-    else chart_text(&c,9,360,239,*a->map_result ? a->map_result : "ARROWS PAN  HOME CENTER  T TEXT  P PRINT  M EXIT");
-    chart_text(&c,259,155,316,"NORTH UP");
-    chart_text(&c,11,378,98,a->note_edit ? "ENTER ACCEPT" : "- / + ZOOM");
-    chart_text(&c,165,378,233,a->note_edit ? "ESC CANCEL" : z==1 ? "1X" : z==2 ? "2X" : "3X");
+    else chart_text(&c,9,360,239,*a->map_result ? a->map_result : "CLICK TO EDIT   ARROWS PAN   P PRINT   M EXIT");
+    if (a->profile==PROFILE_ENHANCED) {
+        chart_arch(&c,(SDL_Rect){246,160,5,8});
+        chart_text(&c,254,159,316,"PASSAGE");
+    } else chart_text(&c,259,155,316,"NORTH UP");
+    chart_text(&c,11,378,98,a->note_edit ? "SAVE" : "- / + ZOOM");
+    if (a->note_edit && note<chart_total(a)) chart_text(&c,52,378,101,"REMOVE");
+    chart_text(&c,165,378,233,a->note_edit ? "ESC CANCEL" : z==CHART_FIT ? "FIT" : z==1 ? "1X" : z==2 ? "2X" : "3X");
 }
 
 /* C+3321 calls the printer version of the DOS map writer. Export from
@@ -375,7 +586,8 @@ static bool print_chart(App *a) {
     if (!raw) return false;
     Chart c={a,raw->pixels,w,h,a->game.palettes[a->palette],1};
     chart_paper(&c);
-    chart_cells(&c,(w-116-CHART_DX*(ymin+ymax+1))/2,(h+16-CHART_DY*(xmin+xmax+1))/2,8,24,w-112,h-8);
+    ChartGrid g={(w-116-CHART_DX*(ymin+ymax+1))/2,(h+16-CHART_DY*(xmin+xmax+1))/2,CHART_UNIT};
+    chart_cells(&c,g,8,24,w-112,h-8,false);
     chart_legend(&c,w-111,41);
     char title[128],stem[56];
     chart_area(a,title);
@@ -405,7 +617,9 @@ static bool print_chart(App *a) {
 }
 
 static void chart_key(App *a,SDL_Window *window,SDL_Keycode key) {
-    if (a->note_edit || key==SDLK_T) { chart_edit(a,window,key); return; }
+    if (a->note_edit) { chart_edit(a,window,key); return; }
+    a->chart_hover_x=a->chart_hover_y=-1;
+    if (key==SDLK_T) { chart_begin_note(a,window,a->map_x,a->map_y); return; }
     a->map_result[0]=0;
     if (key==SDLK_M || key==SDLK_ESCAPE || key==SDLK_1 || key==SDLK_2) {
         a->view=EXPLORE;
@@ -419,8 +633,10 @@ static void chart_key(App *a,SDL_Window *window,SDL_Keycode key) {
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION,"Automap",location,window);
         }
     } else if (key==SDLK_HOME || key==SDLK_SPACE) chart_center(a);
-    else if ((key==SDLK_PLUS || key==SDLK_EQUALS || key==SDLK_KP_PLUS) && a->map_zoom<3) ++a->map_zoom;
-    else if ((key==SDLK_MINUS || key==SDLK_KP_MINUS) && a->map_zoom>1) --a->map_zoom;
+    else if ((key==SDLK_PLUS || key==SDLK_EQUALS || key==SDLK_KP_PLUS) && a->map_zoom<3)
+        a->map_zoom=a->map_zoom==CHART_FIT ? 1 : a->map_zoom+1;
+    else if (key==SDLK_MINUS || key==SDLK_KP_MINUS)
+        a->map_zoom=a->map_zoom>1 ? a->map_zoom-1 : CHART_FIT;
     else if (key==SDLK_LEFT && a->map_x>0) --a->map_x;
     else if (key==SDLK_RIGHT && a->map_x+1<(int)a->map.height) ++a->map_x;
     else if (key==SDLK_UP && a->map_y>0) --a->map_y;
@@ -429,8 +645,13 @@ static void chart_key(App *a,SDL_Window *window,SDL_Keycode key) {
 
 static void chart_click(App *a,SDL_Window *window,int x,int y) {
     if (a->note_edit) {
-        if (x>=256 && x<304 && y>=282 && y<307) chart_key(a,window,SDLK_RETURN);
-        else if (x>=256 && x<304 && y>=366 && y<391) chart_key(a,window,SDLK_ESCAPE);
+        if (y>=374 && y<392 && x>=48 && x<102 && chart_note(a,a->note_col,a->note_row)<chart_total(a)) {
+            a->note_text[0]=0;
+            chart_key(a,window,SDLK_RETURN);
+        } else if ((x>=8 && x<48 && y>=374 && y<392) || (x>=256 && x<304 && y>=282 && y<307))
+            chart_key(a,window,SDLK_RETURN);
+        else if ((x>=160 && x<236 && y>=374 && y<392) || (x>=256 && x<304 && y>=366 && y<391))
+            chart_key(a,window,SDLK_ESCAPE);
         return;
     }
     if (x>=256 && x<304 && y>=282 && y<307) chart_key(a,window,SDLK_T);
@@ -444,12 +665,11 @@ static void chart_click(App *a,SDL_Window *window,int x,int y) {
     else if (x>=286 && x<310 && y>=240 && y<258) chart_key(a,window,SDLK_MINUS);
     else if (x>=244 && x<316 && y>=174 && y<258) chart_key(a,window,SDLK_HOME);
     else if (x>=5 && x<240 && y>=48 && y<360) {
-        int w=CHART_DX*a->map_zoom,h=CHART_DY*a->map_zoom;
-        int col=a->map_x+(int)floor((x-122+w/2)/(double)w);
-        int row=a->map_y+(int)floor((y-200+h/2)/(double)h);
-        if (chart_seen(a,row,col)) {
-            a->map_x=col; a->map_y=row;
-            a->map_result[0]=0;
-        }
+        ChartGrid g=chart_grid(a);
+        if (x<g.x || y<g.y) return;
+        /* Invert the rounded-down tile edges, including one-pixel tiles. */
+        int col=((x-g.x+1)*CHART_UNIT-1)/(g.scale*CHART_DX);
+        int row=((y-g.y+1)*CHART_UNIT-1)/(g.scale*CHART_DY);
+        chart_begin_note(a,window,col,row);
     }
 }

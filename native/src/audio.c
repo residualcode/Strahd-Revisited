@@ -142,6 +142,10 @@ static bool music_playing(const Audio *audio) {
 }
 
 static void discard_queue(Audio *audio) {
+    /* During a toll the short device queue also owns part of its decay.
+       Drain those samples on a door or track change instead of cutting a
+       hole in the waveform. Load, mute and profile resets cancel it first. */
+    if (audio->bell.remaining) return;
     audio->queue_extra = audio->stable_samples = 0;
     if (audio->stream) SDL_ClearAudioStream(audio->stream);
     audio->needs_flush = false;
@@ -149,9 +153,13 @@ static void discard_queue(Audio *audio) {
 
 void audio_profile(Audio *audio, bool enhanced) {
     if (audio->enhanced == enhanced) return;
+    audio->bell.remaining=0;
+    audio->bell.ticks=0;
     if (audio->stereo_width) discard_queue(audio);
     audio->enhanced = enhanced;
+    audio->thunder=(struct Thunder){0};
     audio->voice_pan = 0;
+    audio->rain_target=audio->rain_gain=0;
     for (unsigned i = 0; i < 2; ++i) audio->requests[i].pan = 0;
 }
 
@@ -164,6 +172,7 @@ void audio_cancel_speech(Audio *audio) {
 }
 
 void audio_clear(Audio *audio) {
+    audio->thunder=(struct Thunder){0};
     audio->voice_pan = 0;
     audio->follow = 0;
     record(audio,SOUND_CLEAR,0,(AudioRequest){0});
@@ -183,7 +192,53 @@ void audio_stop(Audio *audio) {
     audio_clear(audio);
 }
 
+static void ambience_from_directory(const char *base,const char *name,int16_t **pcm,size_t *count) {
+    if (!base || *pcm) return;
+    char *path=NULL;
+    if (SDL_asprintf(&path,"%s%s",base,name)<0) return;
+    SDL_AudioSpec spec;
+    Uint8 *samples=NULL;
+    Uint32 bytes=0;
+    bool ok=SDL_LoadWAV(path,&spec,&samples,&bytes);
+    SDL_free(path);
+    if (!ok || spec.channels!=1 || spec.freq!=AUDIO_RATE || spec.format!=SDL_AUDIO_S16 ||
+        bytes<2 || bytes%2) {
+        SDL_free(samples);
+        return;
+    }
+    *pcm=(int16_t *)samples;
+    *count=bytes/2;
+}
+
+static void load_ambience(const char *base,const char *executable,const char *name,
+                          int16_t **pcm,size_t *count) {
+    /* SDL's resource directory can differ from the executable directory
+       on macOS. The playtest launchers pass an absolute path to the
+       standalone binary. Keep the bundle resource path as a fallback. */
+    if (executable && executable[0]=='/') {
+        const char *end=strrchr(executable,'/')+1;
+        char *dir=SDL_strndup(executable,(size_t)(end-executable));
+        ambience_from_directory(dir,name,pcm,count);
+        SDL_free(dir);
+    }
+    ambience_from_directory(base,name,pcm,count);
+}
+
+void audio_load_rain(Audio *audio,const char *base,const char *executable) {
+    if (audio->enabled) load_ambience(base,executable,"woodland-rain.wav",&audio->rain,&audio->rain_count);
+}
+
+void audio_load_bell(Audio *audio,const char *base,const char *executable) {
+    if (audio->enabled) load_ambience(base,executable,"midnight-bell.wav",&audio->bell.samples,&audio->bell.count);
+}
+
 void audio_close(Audio *audio) {
+    SDL_free(audio->bell.samples);
+    audio->bell=(struct Bell){0};
+    SDL_free(audio->rain);
+    audio->rain=NULL;
+    audio->rain_count=audio->rain_cursor=0;
+    audio->rain_target=audio->rain_gain=0;
     if (audio->stream) SDL_DestroyAudioStream(audio->stream);
     audio->stream = NULL;
     if (audio->device_initialized) SDL_QuitSubSystem(SDL_INIT_AUDIO);
@@ -199,7 +254,7 @@ void audio_close(Audio *audio) {
 
 void audio_mute_effects(Audio *audio, bool mute) {
     audio->effects_muted = mute;
-    if (mute) audio_clear(audio);
+    if (mute) { audio->bell.ticks=0; audio->bell.remaining=0; audio_clear(audio); audio->rain_gain=0; }
 }
 
 bool audio_select_sequence(Audio *audio, const GameData *game, unsigned track, unsigned index) {
@@ -432,27 +487,40 @@ bool audio_commit(Audio *audio, const GameData *game, unsigned *selected) {
     return true;
 }
 
-size_t audio_mix(Audio *audio, int16_t *pcm, size_t frames) {
-    AudioSample *voice = &audio->voice;
+static size_t sample_mix(const AudioSample *voice,uint64_t *position,unsigned *cursor,
+                         unsigned gain,int16_t *pcm,size_t frames) {
     size_t produced = 0;
-    while (produced < frames && audio->span < voice->count) {
-        const AudioSpan *span = &voice->spans[audio->span];
-        size_t index = (size_t)(audio->position / AUDIO_RATE);
+    while (produced < frames && (*cursor) < voice->count) {
+        const AudioSpan *span = &voice->spans[(*cursor)];
+        size_t index = (size_t)((*position) / AUDIO_RATE);
         if (index >= span->frames) {
-            audio->position -= (uint64_t)span->frames*AUDIO_RATE;
-            ++audio->span;
+            (*position) -= (uint64_t)span->frames*AUDIO_RATE;
+            ++(*cursor);
             continue;
         }
         int first = span->pcm[index], second = first;
         if (index+1 < span->frames) second = span->pcm[index+1];
-        else if (audio->span+1 < voice->count) second = voice->spans[audio->span+1].pcm[0];
-        int fraction = (int)(audio->position % AUDIO_RATE);
+        else if ((*cursor)+1 < voice->count) second = voice->spans[(*cursor)+1].pcm[0];
+        int fraction = (int)((*position) % AUDIO_RATE);
         int value = ((first-128)*256) + (second-first)*256*fraction/AUDIO_RATE;
-        value = value*(int)audio->effects_volume*(int)audio->voice_volume/(100*255);
+        value = value*(int)gain/(100*255);
         pcm[produced++] = (int16_t)value;
-        audio->position += voice->rate;
+        (*position) += voice->rate;
     }
     return produced;
+}
+
+size_t audio_mix(Audio *audio, int16_t *pcm, size_t frames) {
+    return sample_mix(&audio->voice,&audio->position,&audio->span,
+                      audio->effects_volume*audio->voice_volume,pcm,frames);
+}
+
+/* Spend only the available headroom on the bell. Other voices, including
+   a simultaneous roll of thunder, keep their exact dry mix. */
+static int add_bell(int dry,float sample) {
+    int room=sample>0 ? 32767-dry : 32768+dry;
+    if (room<12288) sample*=room/12288.f;
+    return SDL_clamp(dry+(int)sample,-32768,32767);
 }
 
 static size_t render_channels(Audio *audio, int16_t *pcm, size_t frames, bool stereo) {
@@ -468,6 +536,28 @@ static size_t render_channels(Audio *audio, int16_t *pcm, size_t frames, bool st
         if (music_playing(audio))
             score = audio->roland ? roland_render(audio->roland, music, count) : fm_render(audio->music, music, count);
         size_t rendered = effects > score ? effects : score;
+        bool raining=audio->rain && audio->enhanced && !audio->effects_muted && audio->effects_volume &&
+                     (audio->rain_target>0 || audio->rain_gain>0);
+        if (raining) rendered=count;
+        struct Bell *bell=&audio->bell;
+        if (!audio->enabled || !audio->enhanced || audio->effects_muted || !audio->effects_volume)
+            bell->remaining=0;
+        if (bell->ticks) {
+            if (!audio->enabled || !audio->enhanced || audio->effects_muted || !audio->effects_volume)
+                bell->ticks=0;
+            if (bell->ticks>rendered) rendered=SDL_min(bell->ticks,count);
+        }
+        if (bell->remaining>rendered) rendered=bell->remaining<count ? bell->remaining : count;
+        struct Thunder *t=&audio->thunder;
+        int16_t rumble[AUDIO_CHUNK];
+        size_t start=count, end=0;
+        if (t->active && t->span<t->roll.count && audio->enhanced && !audio->effects_muted) {
+            start=t->delay<count ? t->delay : count;
+            t->delay-=start;
+            end=start+sample_mix(&t->roll,&t->position,&t->span,audio->effects_volume*t->gain,
+                                 rumble,count-start);
+            if (end>rendered) rendered=end;
+        }
         for (size_t i = 0; i < rendered; ++i) {
             int dry = i < effects ? effect[i] : 0;
             int left = pan > 0 ? dry*(100-pan)/100 : dry;
@@ -479,6 +569,64 @@ static size_t render_channels(Audio *audio, int16_t *pcm, size_t frames, bool st
                     wet = wet*(int)audio->music_fade++/AUDIO_MUSIC_FADE;
                 left = (3*left+wet)/4;
                 right = (3*right+wet)/4;
+            }
+            if (i>=start && i<end) {
+                left=SDL_clamp(left+rumble[i-start],-32768,32767);
+                right=SDL_clamp(right+rumble[i-start],-32768,32767);
+            }
+            if (raining) {
+                /* Smooth changes at sample rate, including entering shelter. */
+                float step=1.f/(.45f*AUDIO_RATE);
+                float diff=audio->rain_target-audio->rain_gain;
+                audio->rain_gain+=diff>step ? step : diff< -step ? -step : diff;
+                int rain=(int)(audio->rain[audio->rain_cursor]*audio->rain_gain*audio->effects_volume*.0033f);
+                if (++audio->rain_cursor==audio->rain_count) audio->rain_cursor=0;
+                left=SDL_clamp(left+rain,-32768,32767);
+                right=SDL_clamp(right+rain,-32768,32767);
+            }
+            if (bell->ticks) {
+                /* A dry escapement with an uneven tooth spacing. */
+                unsigned phase=(bell->detent ? AUDIO_RATE/3 : AUDIO_RATE)-bell->ticks--;
+                if (bell->detent) {
+                    /* Two dry clicks 190 ms apart. A short inharmonic
+                       rattle falls away between the teeth. */
+                    unsigned j=phase<4190 ? phase : phase-4190;
+                    if (j<1000) {
+                        float decay=(1000-j)*.001f;
+                        float tooth=(int)((j*7919u ^ j*j*7u)&1023u)-512;
+                        float tap=(tooth*.48f+195*SDL_sinf(.61f*j)+135*SDL_sinf(1.37f*j))*decay*decay;
+                        tap*=bell->mechanism*audio->effects_volume*(phase<4190 ? .010f : .0065f);
+                        float pan=stereo ? bell->pan : 0;
+                        left=add_bell(left,tap*(pan>0 ? 1-pan : 1));
+                        right=add_bell(right,tap*(pan<0 ? 1+pan : 1));
+                    }
+                } else {
+                    unsigned j=(phase%4750)%1120;
+                    if (j<410) {
+                        unsigned grit=(phase*7919u ^ phase*phase*7u)&1023u;
+                        float tick=((int)grit-512)*(410.f-j)/410.f*bell->mechanism*audio->effects_volume*.01f;
+                        left=add_bell(left,tick);
+                        right=add_bell(right,tick);
+                    }
+                }
+            }
+            if (bell->remaining) {
+                /* Smooth the listener transform in sample time. The one-pole
+                   filter closes gradually when going through a door. */
+                const float slew=1.f/(.065f*AUDIO_RATE);
+                bell->gain+=(bell->target-bell->gain)*slew;
+                bell->pan+=(bell->direction-bell->pan)*slew;
+                bell->filter+=(bell->cutoff-bell->filter)*slew;
+                int raw=bell->samples[bell->count-bell->remaining];
+                /* Continue up to three prior decays at their natural offsets. */
+                for (unsigned j=1;j<=bell->tails && bell->remaining>j*4*AUDIO_RATE;j++)
+                    raw+=bell->samples[bell->count-bell->remaining+j*4*AUDIO_RATE];
+                --bell->remaining;
+                bell->low+=bell->filter*(raw-bell->low);
+                float sample=bell->low*bell->gain*audio->effects_volume*.01f;
+                float side=stereo ? bell->pan : 0;
+                left=add_bell(left,sample*(side>0 ? 1-side : 1));
+                right=add_bell(right,sample*(side<0 ? 1+side : 1));
             }
             if (stereo) {
                 pcm[2*(produced+i)] = (int16_t)left;
@@ -504,7 +652,7 @@ bool audio_pump(Audio *audio, const GameData *game) {
     if (!audio->stream) return true;
     unsigned selected;
     bool continuation = audio->follow && audio->span >= audio->voice.count;
-    if (audio_commit(audio, game, &selected) && !continuation && !music_playing(audio)) {
+    if (audio_commit(audio, game, &selected) && !continuation && !music_playing(audio) && !audio->bell.remaining) {
         if (!SDL_ClearAudioStream(audio->stream)) return false;
         audio->needs_flush = false;
     }

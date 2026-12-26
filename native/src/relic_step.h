@@ -135,7 +135,7 @@ static void relic_use(App *a, unsigned member, unsigned slot) {
             creature_sound(a,8,lethal ? 0x43 : 0x41,&a->map.placements[i]);
             if (lethal) {
                 a->map.placements[i].hidden = true;
-                unsigned levels = campaign_award_experience(party,&a->game,8);
+                unsigned levels = award_experience(a,8);
                 say_npc(a,8,levels ? "DEFEATED. PARTY ADVANCED" : "DEFEATED");
                 return;
             }

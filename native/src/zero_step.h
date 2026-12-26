@@ -63,15 +63,6 @@ static void tower_plate(App *a, const GdCellEvent *event, const uint8_t *actions
         if (!campaign_flag(&a->campaign,76) || campaign_flag(&a->campaign,48)) return;
         text=699;
         break;
-    case 32:
-        for (unsigned i=0;i<campaign_size(&a->campaign);++i) {
-            const CampaignMember *member = &a->campaign.party[i];
-            if (member->hp>0 && member->race==5 && campaign_roll(&a->campaign,1,2,0,0)==1) {
-                offer_party_notice(a,717,0);
-                return;
-            }
-        }
-        return;
     case 36:
         for (unsigned i=0;i<campaign_size(&a->campaign);++i) {
             const CampaignMember *member = &a->campaign.party[i];
@@ -86,7 +77,7 @@ static void tower_plate(App *a, const GdCellEvent *event, const uint8_t *actions
         text=740;
         break;
     case 79:
-        if (campaign_count_item(&a->campaign,114)) {
+        if (notice_church_key(a)) {
             campaign_set_flag(&a->campaign,seen);
             return;
         }
@@ -106,7 +97,7 @@ static bool quest_cell_visible(const App *a, unsigned x, unsigned y) {
     const double origin[] = {a->x,a->y}, cell[] = {x,y};
     for (unsigned column = 0; column < 320; ++column) {
         double offset = ((column+0.5)/160-1)*tan(VIEW_HALF_FOV);
-        double ray[] = {dx-dy*offset,dy+dx*offset};
+        double ray[] = {dx+dy*offset,dy-dx*offset};
         double ray_entry = 0, ray_exit = INFINITY;
         for (unsigned axis=0;axis<2;++axis) {
             double minimum = cell[axis]-origin[axis];

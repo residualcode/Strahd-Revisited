@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+enum { ORIGINAL_CONTAINERS = 62, ORIGINAL_CONTAINER_SLOTS = 8 };
+
 typedef struct { int top, left, bottom, right, command, sign; } OriginalRegion;
 typedef struct { unsigned base, u0, v0, u1, v1; } OriginalSwitchBounds;
 typedef struct { int x, y; } OriginalPosition;
@@ -25,17 +27,20 @@ typedef struct {
     OriginalSwitchBounds switch_bounds[17];
     uint8_t map_palettes[32], daylight[24], solid_sky[11];
     int celestial_heading[24], celestial_top[24];
+    uint8_t container_size[ORIGINAL_CONTAINERS], container_kind[ORIGINAL_CONTAINERS];
+    uint8_t container_limit[ORIGINAL_CONTAINERS];
+    int16_t container_items[ORIGINAL_CONTAINERS][ORIGINAL_CONTAINER_SLOTS];
     uint16_t xp_thresholds[6][20];
     uint16_t load_limits[22][5]; /* STR 2..18, then five exceptional bands. */
     int8_t dexterity_armor[20], strength_attack[25], strength_damage[25];
     int8_t turning[24], drain_constitution[45];
     uint8_t drain_dice[6];
     uint8_t saving_targets[2][4][20];
-    uint8_t mage_slots[20][8], priest_slots[20][8], wisdom_bonus[8][8], intelligence_tiers[21];
+    uint8_t mage_slots[20][8], priest_slots[20][8], paladin_slots[20][8], wisdom_bonus[8][8], intelligence_tiers[21];
     uint8_t book_entries[2][8];
     uint8_t scroll_spell[35], known_limit[21];
     uint8_t missile_dice[7][4], missile_launch[7];
-    OriginalStartingKit starting_kits[30];
+    OriginalStartingKit starting_kits[15*6];
     size_t starting_kit_count;
     int32_t creation_constitution[41];
     uint8_t creation_dice[6], creation_bounds[6][6][2], creation_minima[6][6], creation_ages[6][3];

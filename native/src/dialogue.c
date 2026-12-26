@@ -37,6 +37,19 @@ static bool dialogue_flag(const Dialogue *dialogue, unsigned flag) {
     return dialogue->party && campaign_flag(dialogue->party, flag);
 }
 
+/* Only the verified RES9 script / template pairs may request a join.
+   Alternate speakers use the same template as the original encounter. */
+static unsigned recruit_actor(unsigned script, unsigned id) {
+    static const struct { unsigned script,id,actor; } offers[]={
+        {4,4,38},{5,9,39},{6,9,40},{10,2,44},{11,0,45},{12,3,46},
+        {13,3,47},{15,6,49},{27,8,61},{29,1,63},{30,7,64},{33,0,67},
+        {34,6,68},{35,1,69},{37,5,82}
+    };
+    for (unsigned i=0;i<sizeof offers/sizeof *offers;++i)
+        if (script==offers[i].script && id==offers[i].id) return offers[i].actor;
+    return 0;
+}
+
 static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign *transaction,
                       unsigned *charged) {
     size_t spoken = 0;
@@ -73,11 +86,7 @@ static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign 
         case 5: /* C+0x14fc0 requires a new or replacement party member. */
             dialogue->recruitment_blocked = true;
             if (dialogue->recruit || !operand(dialogue,&at,&arg)
-                || !((dialogue->conversation == 27 && arg == 8)
-                     || (dialogue->conversation == 5 && arg == 9)
-                     || (dialogue->conversation == 10 && arg == 2)
-                     || (dialogue->conversation == 37 && arg == 5)
-                     || (dialogue->conversation == 29 && arg == 1))) return false;
+                || !recruit_actor(dialogue->conversation,arg)) return false;
             dialogue->recruit = arg+1;
             break;
         case 6:  /* Grant an item, placing overflow on the ground at C+0x1511f. */
@@ -89,6 +98,11 @@ static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign 
                 if (dialogue_flag(dialogue,88)) break;
                 if (!effect(dialogue,DIALOGUE_SET_FLAG,88)) return false;
             }
+            /* +15086 guards the blood key. The exit drop is separate. */
+            if (dialogue->conversation==21 && op==6 && arg==155) {
+                if (dialogue_flag(dialogue,89)) break;
+                if (!effect(dialogue,DIALOGUE_SET_FLAG,89)) return false;
+            }
             /* Script 10 awards the same key on either terminal answer.
                The affirmative branch must first make the new pack available. */
             if (op == 6 && dialogue->conversation == 10 && arg == 111) {
@@ -97,12 +111,20 @@ static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign 
                     dialogue->drops[dialogue->drop_count++] = arg;
                 break;
             }
-            if (op == 6 && campaign_grant_item(transaction, game, arg)) break;
-            bool overflow = op == 6 && ((dialogue->conversation == 16 && arg == 120)
+            if (op == 6) {
+                bool occupied = transaction->cursor_item != 0;
+                if (campaign_grant_item(transaction, game, arg)) {
+                    dialogue->received = arg+1;
+                    dialogue->received_in_pack = occupied;
+                    break;
+                }
+            }
+            bool overflow = op == 6 && ((dialogue->conversation==21 && arg==155) || (dialogue->conversation == 31 && arg == 294) || (dialogue->conversation == 16 && arg == 120)
                                       || (dialogue->conversation == 8 && arg == 157)
                                       || (dialogue->conversation == 9 && arg == 112)
                                       || (dialogue->conversation == 17 && arg == 118));
-            if ((!overflow && dialogue->conversation != 18) || dialogue->drop_count >= DIALOGUE_EFFECTS) return false;
+            if ((!overflow && dialogue->conversation != 18
+                && !(dialogue->conversation==21 && op==41 && arg==155)) || dialogue->drop_count >= DIALOGUE_EFFECTS) return false;
             dialogue->drops[dialogue->drop_count++] = arg;
             break;
         case 7: /* Return from the selected response. */
@@ -114,9 +136,11 @@ static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign 
                 || !operand(dialogue, &at, &target) || target >= dialogue->count || !dialogue->party)
                 return false;
             const Campaign *party = transaction ? transaction : dialogue->party;
-            if ((dialogue->conversation == 8 && arg == 114)
+            if ((dialogue->conversation == 3 && arg == 118)
+                || (dialogue->conversation == 31 && arg == 160)
+                || (dialogue->conversation == 8 && arg == 114)
                 || (dialogue->conversation == 19 && arg == 125) || (dialogue->conversation == 28 && arg == 115)) {
-                if (campaign_count_item(party,arg)) at = target;
+                if (campaign_carries_item(party,game,arg)) at = target;
                 break;
             }
             if (arg != UINT16_MAX) return false;
@@ -138,7 +162,11 @@ static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign 
                 return false;
             break;
         case 14:
-            if (!dialogue->choice_count) return false;
+            if (!dialogue->choice_count) {
+                if (dialogue->conversation!=31 || !spoken || !dialogue->close_choices) return false;
+                dialogue->stage=DIALOGUE_REPLY;
+                return true;
+            }
             dialogue->exit_target = at;
             dialogue->stage = DIALOGUE_MENU;
             return true;
@@ -147,19 +175,29 @@ static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign 
                 || (target >= dialogue->count && target != UINT16_MAX)
                 || !operand(dialogue, &at, &arg) || (target == UINT16_MAX && arg != 0)) return false;
             break;
+        case 37: /* Alternate portrait resource (+15b75), same three operands. */
         case 16: /* Base portrait. Timed overlays are separate. */
             if (!operand(dialogue, &at, &arg) || !operand(dialogue, &at, &target)) return false;
-            if (target == 8) {
+            /* DOS stores row before column. Even a layer on row 8
+               (Glorianna) is not the base if its column differs. */
+            unsigned column;
+            if (!operand(dialogue, &at, &column)) return false;
+            if (target == 8 && column == 12) {
                 dialogue->portrait = dialogue->art_base + arg;
                 dialogue->has_portrait = true;
+                dialogue->overlay = 0;
+            } else if (dialogue->has_portrait && target >= 8 && column >= 12) {
+                dialogue->overlay = 1 + dialogue->art_base + arg;
+                dialogue->overlay_x = column - 12;
+                dialogue->overlay_y = target - 8;
             }
-            if (!operand(dialogue, &at, &arg)) return false;
             break;
         case 17: /* Refresh portrait. */
             break;
         case 18: /* Presentation sequence in the supported script. */
             if (!operand(dialogue, &at, &target) || target >= dialogue->count) return false;
-            if (!dialogue->has_portrait && target+3 < dialogue->count && word(dialogue->words+2*target) == 16) {
+            if (!dialogue->has_portrait && target+3 < dialogue->count && (word(dialogue->words+2*target)==16
+                || word(dialogue->words+2*target)==37)) {
                 dialogue->portrait = dialogue->art_base + word(dialogue->words+2*(target+1));
                 dialogue->has_portrait = true;
             }
@@ -222,7 +260,8 @@ static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign 
                 if (*charged >= VISTANI_PRICE ||
                     !campaign_take_coin(transaction, game, VISTANI_PRICE - *charged)) return false;
                 ++*charged;
-            } else if (!campaign_take_item(transaction, arg)) return false;
+            } else if (!campaign_take_carried_item(transaction, game, arg)
+                       && !(dialogue->conversation==31 && arg==160 && dialogue_flag(dialogue,63))) return false;
             break;
         case 23: /* Art base. */
             if (!operand(dialogue, &at, &dialogue->art_base)) return false;
@@ -230,7 +269,9 @@ static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign 
         case 33: /* C+158ae. Test local dialogue state. */
             if (!operand(dialogue,&at,&arg) || !operand(dialogue,&at,&target) || target >= dialogue->count)
                 return false;
-            if (dialogue->conversation == 9 && arg == 10 && target == 119) {
+            if (dialogue->conversation == 21 && arg == 9) {
+                if (dialogue->local_bits & (1u<<9)) at = target;
+            } else if (dialogue->conversation == 9 && arg == 10 && target == 119) {
                 if (dialogue->chapel_key_given) at = target;
             } else if (dialogue->conversation == 17 && arg == 3 && target == 132)
                 at = target; /* Both animation branches converge at T444. */
@@ -238,6 +279,7 @@ static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign 
             break;
         case 30: /* C+15983 sets a bit in the current conversation only. */
             if (!operand(dialogue,&at,&arg)) return false;
+            if (arg<16) dialogue->local_bits |= 1u<<arg;
             if (dialogue->conversation == 9 && arg == 10) dialogue->chapel_key_given = true;
             break;
         case 29: /* C+15d7a. Zero means no music command in this conversation. */
@@ -281,7 +323,7 @@ static bool run_branch(Dialogue *dialogue, GameData *game, unsigned at, bool com
     /* Validate the complete action list before reserving any external state.
        A preview must never reserve a slot or move an item. */
     if (next.recruit) {
-        unsigned id = next.recruit-1, speaker = id == 8 ? 61 : id == 9 ? 39 : id == 5 ? 82 : id == 2 ? 44 : 63;
+        unsigned id = next.recruit-1, speaker = recruit_actor(next.conversation,id);
         bool sets = false, retires = false;
         for (unsigned i = 0; i < next.effect_count; ++i) {
             DialogueEffect e = next.effects[i];
@@ -318,7 +360,9 @@ static bool run_branch(Dialogue *dialogue, GameData *game, unsigned at, bool com
         memcpy(next.drops,cache,sizeof(cache));
     }
     bool tower_exit = leaving && next.conversation == 17 && next.drop_count == 1 && next.drops[0] == 118;
-    if (commit && next.drop_count && ((leaving && !tower_exit) || !next.place_items
+    bool blood_exit=next.conversation==21 && campaign_flag(&draft,39)
+        && next.drop_count==1 && next.drops[0]==155;
+    if (commit && next.drop_count && ((leaving && !tower_exit && !blood_exit) || !next.place_items
         || !next.place_items(next.context, next.drops, next.drop_count))) return false;
     if (commit && next.party) *next.party = draft;
     *dialogue = next;
@@ -330,18 +374,27 @@ bool dialogue_open_for_party(Dialogue *dialogue, GameData *game, unsigned conver
     size_t size;
     if (!gd_dialogue_script(game, conversation, &bytes, &size) || size < 2) return false;
     Dialogue next = {.conversation = conversation, .words = bytes + 2, .count = word(bytes), .party = party};
-    if (next.count > (size-2)/2 || !run(&next, game, 0, NULL)
-        || (next.stage != DIALOGUE_MENU && !(conversation == 23 && next.stage == DIALOGUE_REPLY
-            && party && campaign_flag(party,44) && next.has_portrait))) return false;
-    /* The Woods adventurer and church speaker set a meeting flag on entry. */
-    if (next.effect_count && !(party && next.effect_count == 1 && next.effects[0].kind == DIALOGUE_SET_FLAG
-        && ((conversation == 37 && next.effects[0].argument == 69)
-         || (conversation == 16 && next.effects[0].argument == 36)))) return false;
+    /* Script 31 can exchange an item on entry. Validate the entire
+       opening before committing its inventory change. */
+    Campaign draft;
+    if (party) draft=*party;
+    if (next.count > (size-2)/2 || !run(&next, game, 0, conversation==31 && party ? &draft : NULL)
+        || next.drop_count || next.recruit
+        || (next.stage != DIALOGUE_MENU && !(next.stage == DIALOGUE_REPLY && party &&
+            ((conversation == 23 && campaign_flag(party,44) && next.has_portrait)
+             || (conversation==31 && next.text_id))))) return false;
+    for (unsigned i=0;i<next.effect_count;++i) {
+        unsigned flag=next.effects[i].argument;
+        if (!party || next.effects[i].kind!=DIALOGUE_SET_FLAG ||
+            !((conversation==37 && flag==69) || (conversation==16 && flag==36)
+              || (conversation==30 && flag==42) || (conversation==31 && (flag==56 || flag==63)))) return false;
+    }
     /* Validate the currently offered branches before opening a modal encounter. */
     for (unsigned i = 0; i < next.choice_count; ++i) {
         Dialogue reply = next;
         if (!run_branch(&reply, game, reply.choices[i].target, false, false)) return false;
     }
+    if (party && conversation==31) *party=draft;
     *dialogue = next;
     return true;
 }

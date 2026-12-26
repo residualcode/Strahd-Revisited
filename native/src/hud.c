@@ -319,14 +319,15 @@ bool hud_inventory_cursor(InventoryArt *art, GameData *game, uint32_t *frame, un
 
 typedef struct {
     InventoryArt *art;
+    bool classic;
     GameData *game;
     uint32_t *frame;
     unsigned stride;
     const uint32_t *palette;
 } InventoryCanvas;
 
-static void inventory_blit(const InventoryCanvas *canvas, unsigned archive, unsigned id,
-                           int x, int raw_y, bool mask) {
+static void inventory_layer(const InventoryCanvas *canvas, unsigned archive, unsigned id,
+                            int x, int raw_y, bool mask, bool reflected, unsigned frame) {
     GameData *game = canvas->game;
     for (unsigned i = 0; i < game->image_count; ++i) {
         const GdImageRef *ref = &game->images[i];
@@ -337,22 +338,34 @@ static void inventory_blit(const InventoryCanvas *canvas, unsigned archive, unsi
             game->error[0] = '\0';
             return;
         }
-        for (unsigned y = (unsigned)raw_y % 2; y < h; y += 2) {
-            int row = (raw_y+(int)y)/2;
-            if (row >= HUD_HEIGHT) break;
+        if (archive==2 && id==17) {
+            if (frame>=ref->count) return;
+            h=ref->height;
+        }
+        /* Preserve every VGA scanline on Classic inventory pages. */
+        for (unsigned y=canvas->classic ? 0 : (unsigned)raw_y%2; y<h; y+=canvas->classic ? 1 : 2) {
+            unsigned line=raw_y+y;
+            unsigned top=canvas->classic ? line*HUD_SCALE/2 : line/2*HUD_SCALE;
+            unsigned end=canvas->classic ? (line+1)*HUD_SCALE/2 : top+HUD_SCALE;
+            if (end>HUD_HEIGHT*HUD_SCALE) break;
             for (unsigned col = 0; col < w; ++col) {
-                int screen_x = x+(int)col;
+                int screen_x = x+(int)(reflected ? w-1-col : col);
                 if (screen_x < 0 || screen_x >= HUD_WIDTH) continue;
-                unsigned index = (*pixels)[y*w+col];
+                unsigned index = (*pixels)[(frame*h+y)*w+col];
                 if (mask && index == 254) continue;
-                for (unsigned dy = 0; dy < HUD_SCALE; ++dy)
+                for (unsigned dy=top;dy<end;++dy)
                     for (unsigned dx = 0; dx < HUD_SCALE; ++dx)
-                        canvas->frame[(row*HUD_SCALE+dy)*canvas->stride + screen_x*HUD_SCALE+dx] =
+                        canvas->frame[dy*canvas->stride + screen_x*HUD_SCALE+dx] =
                             canvas->palette[index];
             }
         }
         return;
     }
+}
+
+static void inventory_blit(const InventoryCanvas *canvas,unsigned archive,unsigned id,
+                           int x,int raw_y,bool mask) {
+    inventory_layer(canvas,archive,id,x,raw_y,mask,false,0);
 }
 
 static unsigned equipment_width(const GameData *game, unsigned id) {
@@ -413,18 +426,29 @@ static void inventory_draw_member(const InventoryCanvas *canvas, const CampaignM
         if (slot == BODY_ACCESSORY) inventory_blit(canvas, 1, icon, x, raw_y, true);
         int px = slot == HAND_LEFT || slot == BODY_ACCESSORY
             ? x + (slot == HAND_LEFT ? 79 : 80) - (int)equipment_width(game, icon) : x;
-        inventory_blit(canvas, 1, icon, px, raw_y, true);
+        /* C+10f7a right-aligns the original right-hand image at column
+           79. Its transparent grip is off-centre. Reflect about the body
+           axis (column 39) to put the gap over the opposite fist. */
+        bool mirror=!canvas->classic && slot==HAND_LEFT && item[0x2f]!=2
+                    && !campaign_belt_container((unsigned)type);
+        inventory_layer(canvas,1,icon,px,raw_y,true,mirror,0);
     }
 }
 
 void inventory_draw_art(InventoryArt *art, GameData *game, const Campaign *campaign,
-                        uint32_t *frame, unsigned stride, const uint32_t *palette, unsigned sheets, unsigned first) {
+                        uint32_t *frame, unsigned stride, const uint32_t *palette, unsigned sheets, unsigned first, bool classic) {
     if (!inventory_cache(art, game)) return;
-    InventoryCanvas canvas = {art, game, frame, stride, palette};
+    InventoryCanvas canvas = {art, classic, game, frame, stride, palette};
     for (unsigned panel = 0; panel < 4; ++panel) {
         unsigned i = first+panel;
-        if (panel < 2 && i < campaign_size(campaign))
+        if ((classic || panel < 2) && i < campaign_size(campaign))
             inventory_draw_member(&canvas, &campaign->party[i], 80*(int)panel, (sheets & (1u << i)) != 0);
         else inventory_blit(&canvas, 2, 2, 80*(int)panel, 0, false);
+        if (classic && i<campaign_size(campaign) && !(sheets & (1u<<i))) {
+            /* C+FED0. The balance tracks burden, including container contents. */
+            unsigned band=campaign_load_band(campaign,game,&campaign->party[i]);
+            inventory_layer(&canvas,2,17,80*(int)panel+68,16,true,false,band);
+            inventory_blit(&canvas,2,16,80*(int)panel+56,16,true);
+        }
     }
 }

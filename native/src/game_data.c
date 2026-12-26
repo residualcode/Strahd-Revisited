@@ -236,16 +236,21 @@ static bool open_text_archive(GameData *game) {
     return true;
 }
 
-bool gd_dialogue_script(GameData *game, unsigned conversation, const uint8_t **bytes, size_t *size) {
-    if (!game->dialogue_base_available || conversation > UINT_MAX-game->dialogue_base)
-        return fail(game, "Missing dialogue directory in INIT");
-    if (!open_text_archive(game)) return false;
+static bool open_dialogue_archive(GameData *game) {
     if (!game->dialogue_archive.bytes) {
         GdArchive archive = {0};
         if (!read_file(game, "RES9", &archive) && !open_cd_archive(game, &archive)) return false;
         if (!validate_archive(game, &archive)) { free(archive.bytes); return false; }
         game->dialogue_archive = archive;
     }
+    return true;
+}
+
+bool gd_dialogue_script(GameData *game, unsigned conversation, const uint8_t **bytes, size_t *size) {
+    if (!game->dialogue_base_available || conversation > UINT_MAX-game->dialogue_base)
+        return fail(game, "Missing dialogue directory in INIT");
+    if (!open_text_archive(game)) return false;
+    if (!open_dialogue_archive(game)) return false;
     game->error[0] = '\0';
     return gd_entry(&game->dialogue_archive, game->dialogue_base+conversation, bytes, size)
         || fail(game, "Dialogue script entry missing in RES9");
@@ -539,6 +544,61 @@ bool gd_dialogue_image(GameData *game, unsigned offset, unsigned width, unsigned
     return game->dialogue_art_base < game->dialogue_base
         && offset < game->dialogue_base-game->dialogue_art_base
         && dialogue_art(game, game->dialogue_art_base+offset, width, height, out);
+}
+
+/* The opening pose can be split across RES9 records. As for the tome,
+   index 254 exposes the background. Clip at the portrait, never the HUD. */
+bool gd_portrait_layer(GameData *game, unsigned offset, unsigned x, unsigned y, uint8_t *base) {
+    const uint8_t *entry;
+    size_t size;
+    if (!base || x >= 144 || y >= 200 || game->dialogue_art_base >= game->dialogue_base
+        || offset >= game->dialogue_base-game->dialogue_art_base
+        || !gd_entry(&game->dialogue_archive,game->dialogue_art_base+offset,&entry,&size)
+        || size < 13) return false;
+    unsigned w = entry[9]*8u, h = le16(entry+5);
+    uint8_t *layer = NULL;
+    if (!w || !h || w > 144 || h > 200 || !gd_dialogue_image(game,offset,w,h,&layer)) return false;
+    for (unsigned j = 0; j < h && j+y < 200; ++j)
+        for (unsigned i = 0; i < w && i+x < 144; ++i)
+            if (layer[j*w+i] != 254) base[(j+y)*144+i+x] = layer[j*w+i];
+    free(layer);
+    return true;
+}
+
+/* C+252bc overlays only the fragments already joined to the tome. */
+/* C+22851 -> 21f1c. Type 82 uses the full RES9 panel, before
+   the numbered dialogue illustrations. Never change the resource base. */
+bool gd_eyepatch(GameData *game, uint8_t **out) {
+    return game->game_id==GD_STRAHD && open_dialogue_archive(game)
+        && dialogue_art(game,31,256,257,out);
+}
+
+bool gd_barovia_sign(GameData *game, unsigned panel, uint8_t **out) {
+    if (game->game_id!=GD_STRAHD || !open_dialogue_archive(game)) return false;
+    /* Type 10 wall events select the two trade signs at C+22be3. */
+    if (panel==5) return dialogue_art(game,5,320,400,out);
+    return (panel==1 || panel==7) && dialogue_art(game,panel,256,256,out);
+}
+
+bool gd_tome_page(GameData *game, unsigned fragments, uint8_t **out) {
+    uint8_t *page=NULL;
+    if (game->game_id!=GD_STRAHD || !open_dialogue_archive(game)
+        || !dialogue_art(game,17,320,400,&page)) return false;
+    static const unsigned parts[][4] = {
+        {38,3,216,128},{92,4,200,188},{27,129,264,178},{55,269,240,126}
+    };
+    for (unsigned i=0;i<4;++i) {
+        if (!(fragments & (1u<<i))) continue;
+        unsigned x=parts[i][0],y=parts[i][1],w=parts[i][2],h=parts[i][3];
+        uint8_t *piece=NULL;
+        if (!dialogue_art(game,27+i,w,h,&piece)) { free(page); return false; }
+        for (unsigned v=0;v<h;++v)
+            for (unsigned u=0;u<w;++u)
+                if (piece[v*w+u]!=254) page[(y+v)*320+x+u]=piece[v*w+u];
+        free(piece);
+    }
+    *out=page;
+    return true;
 }
 
 bool gd_stone_handout(GameData *game, unsigned index, uint8_t **out) {
@@ -858,6 +918,7 @@ bool gd_load_map(GameData *game, unsigned index, GdMap *map) {
     for (unsigned i=0;i<3;++i) map->rest_types[i]=sle16(header+0x292+2*i);
     map->sky_color = header[0x298];
     map->floor_color = header[0x299];
+    map->sprite_cutoff = le16(header+0x29a);
     map->music_track = header[0x29c]; /* Original level header field at D+0x258b4. */
     for (unsigned i = 0; i < width * height; ++i) map->cells[i] = (uint16_t)le16(bytes + 705 + i * 2);
     for (unsigned table = 0; table < 4; ++table)
@@ -968,7 +1029,7 @@ void gd_free_map(GdMap *map) {
 
 unsigned gd_map_palette(const GameData *game, unsigned index) {
     /* Recovered per-level rendering rules from the inspected CODE.2.
-       The runtime reader checks the supported executable hash. */
+       Provenance and executable hash: research/reports/map-loader.md. */
     return index < sizeof(game->original.map_palettes) ? game->original.map_palettes[index] : 4;
 }
 

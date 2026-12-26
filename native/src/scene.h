@@ -2,6 +2,7 @@
 #define STRAHD_SCENE_H
 
 #include "game_data.h"
+#include "npc.h"
 
 #define SCENE_MAX_SPRITES 32
 #define SCENE_MAX_OBJECTS 128
@@ -91,12 +92,23 @@ typedef struct {
     /* Optional render-only 3x indexed view. Picks always use the DOS pose. */
     const GdSprite *replacement;
     unsigned placement;
-    bool sense_magic, sense_undead;
+    unsigned sprite_cutoff;
+    bool span_dither, directional_items;
+    bool sense_magic, sense_undead, sense_enemies;
     unsigned aura_phase;
+    const NpcArea *encounter;
+    unsigned creature_detail;
     bool enhanced_light;
     GdPlacement *missile;
     const GdMap *grove; /* Borrowed, render-only. Never part of hit testing. */
     const float *mist_edge;
+    /* Optional presentation of background-only foliage. */
+    const uint8_t *village_sign;
+    unsigned canopy_shade;
+    const uint32_t *grove_palette;
+    const uint32_t *formation_palette; /* Refined Ivlis scenery only. */
+    float grove_scale, grove_opacity;
+    float breeze, wind_time;
     /* Optional synchronous dispatch. Each row must be drawn exactly once. */
     void (*dispatch)(void *context, SceneDrawRows draw, const void *frame);
     void *context;
@@ -106,6 +118,7 @@ typedef struct {
     const GdSprite *(*resolve)(void *context, const GdPlacement *placement,
                                const SceneCamera *camera, unsigned *rows,
                                double *base, double *unit, double *width_scale);
+    unsigned churchyard; /* Local exterior study, zero elsewhere. */
 } SceneWorkspace;
 void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *camera,
                 uint32_t *pixels, size_t stride, const SceneOccluder *walls,

@@ -35,7 +35,7 @@ static bool exploration_spell(unsigned spell) {
 
 static void exploration_cast(Campaign *party,unsigned caster,unsigned spell) {
     CampaignMember *pc=party->party+caster;
-    unsigned mage=class_level(pc,4), priest=class_level(pc,3);
+    unsigned mage=effect_level(pc,4), priest=prayer_level(pc);
     switch (spell) {
     case SPELL_LIGHT: pc->sense_until[MAGE_LIGHT]=party->combat_tick+mage*10800; break;
     case SPELL_PRIEST_LIGHT: pc->sense_until[PRIEST_LIGHT]=party->combat_tick+(priest+10)*10800; break;

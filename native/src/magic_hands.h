@@ -23,7 +23,7 @@ static bool single_use(int id) {
 static CampaignHand magic_hand(const CampaignMember *pc,int id,unsigned recovery) {
     CampaignHand w={true,1,4,0,recovery,0,0};
     switch (id) {
-    case HAND_VAMPIRIC: w.dice=1+class_level(pc,4)/2; w.sides=6; break;
+    case HAND_VAMPIRIC: w.dice=1+effect_level(pc,4)/2; w.sides=6; break;
     case HAND_CLAWS: w.dice=2; w.sides=6; break;
     case HAND_LIGHT: w.sides=8; break;
     case HAND_SERIOUS: w.dice=2; w.sides=8; w.per_die=1; break;
@@ -36,6 +36,13 @@ static CampaignHand magic_hand(const CampaignMember *pc,int id,unsigned recovery
 
 static void expire_magic(CampaignMember *pc,uint64_t tick) {
     if (tick==UINT64_MAX) pc->invisible=false;
+    if (pc->fire_until<=tick) pc->fire_until=0;
+    if (pc->speed_until<=tick) pc->speed_until=0;
+    if (pc->giant_until && pc->giant_until<=tick) {
+        pc->attributes[STRENGTH]-=pc->giant_bonus;
+        pc->giant_bonus=0;
+        pc->giant_until=0;
+    }
     for (unsigned i=0;i<SENSE_COUNT;++i)
         if (pc->sense_until[i]<=tick) pc->sense_until[i]=0;
     for (unsigned h=0;h<PARTY_HANDS;++h) {
@@ -59,9 +66,10 @@ static bool draw_ability(Campaign *party,unsigned caster,unsigned spell,SpellRes
     CampaignMember *pc=party->party+caster;
     unsigned stat=spell==SPELL_DRAW_STR ? STRENGTH : DEXTERITY;
     unsigned limit=stat==STRENGTH ? (pc->race==2 ? 17 : 18) : (pc->race==2 || pc->race==5 ? 19 : 18);
-    unsigned level=class_level(pc,3),bonus=1+level/3;
-    if (!level || pc->draw_until[stat] || pc->attributes[stat]>=limit) return false;
-    if (pc->attributes[stat]+bonus>limit) bonus=limit-pc->attributes[stat];
+    unsigned level=prayer_level(pc),bonus=1+level/3;
+    unsigned current=stat==DEXTERITY ? campaign_dexterity(pc) : pc->attributes[stat];
+    if (!level || pc->draw_until[stat] || current>=limit) return false;
+    if (current+bonus>limit) bonus=limit-current;
     pc->attributes[stat]+=bonus;
     pc->draw_bonus[stat]=bonus;
     pc->draw_until[stat]=party->combat_tick+level*1080;
@@ -91,11 +99,11 @@ static bool equip_magic(Campaign *party,unsigned caster,unsigned spell,SpellResu
         mask=pc->inventory[HAND_RIGHT]<0 ? 1 : pc->inventory[HAND_LEFT]<0 ? 2 : available[0] ? 1 : 2;
     }
     if (!mask || (id==HAND_VAMPIRIC && pc->drain_until)) return false;
-    unsigned units=0,level=class_level(pc,4);
+    unsigned units=0,level=effect_level(pc,4);
     if (id==HAND_CHILL) units=3+level;
     if (id==HAND_VAMPIRIC) units=10;
     if (id==HAND_CLAWS || id==HAND_LICH) units=level;
-    if (id==HAND_FLAME) units=4+class_level(pc,3)/2;
+    if (id==HAND_FLAME) units=4+prayer_level(pc)/2;
     for (unsigned h=0;h<2;++h) if (mask&(1u<<h)) {
         unsigned slot=HAND_RIGHT+h;
         int held=pc->inventory[slot];

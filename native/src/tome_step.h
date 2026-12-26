@@ -19,15 +19,13 @@ static bool read_tome(App *a, SDL_Window *window, unsigned member, unsigned slot
     }
     /* C+0x257cf and C+0x257e2 both test bit 2. Page 100 is accepted,
        but its bit 3 is never a prerequisite for the transformation. */
-    if (campaign_flag(&a->campaign,44)) { say(a,"THE TOME HAS BEEN READ"); return true; }
-    for (unsigned i = 0; i < 3; ++i)
-        if (!campaign_flag(&a->campaign,i)) { say(a,"THE TOME IS MISSING PAGES"); return true; }
-    unsigned index = 0;
-    if (a->level == 1) {
-        while (index < a->map.placement_count && !tome_visible(a,index)) ++index;
-    }
-    if (a->level != 1 || index == a->map.placement_count) {
-        say(a,"NO ONE IN VIEW TO HEAR THE TOME");
+    bool ready = !campaign_flag(&a->campaign,44) && a->level==1;
+    for (unsigned i=0;i<3;++i) ready = ready && campaign_flag(&a->campaign,i);
+    unsigned index=0;
+    if (ready) while (index<a->map.placement_count && !tome_visible(a,index)) ++index;
+    if (!ready || index==a->map.placement_count) {
+        /* C+258e3 falls back to page 4 on sheet 5, even after the quest. */
+        open_document(a,window,867);
         return true;
     }
     Dialogue d = {0};

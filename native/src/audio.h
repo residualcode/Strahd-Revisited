@@ -69,6 +69,26 @@ typedef struct {
     unsigned stereo_width; /* Configure 0..100 before opening the device. */
     bool enhanced;
     int voice_pan;
+    /* Optional outdoor ambience, mixed independently of the DOS voice. */
+    int16_t *rain;
+    size_t rain_count, rain_cursor;
+    float rain_target, rain_gain;
+    struct Bell {
+        int16_t *samples;
+        size_t count, remaining;
+        unsigned ticks, tails;
+        float mechanism;
+        bool detent;
+        float gain, pan, filter, low;
+        float target, direction, cutoff;
+    } bell;
+    /* Borrowed RES6 spans, independent of dialogue and combat voices. */
+    struct Thunder {
+        AudioSample roll;
+        uint64_t position;
+        unsigned span, delay, gain;
+        bool active, triggered;
+    } thunder;
 } Audio;
 
 bool audio_decode(const uint8_t *entry, size_t size, AudioSample *sample);
@@ -80,6 +100,8 @@ void audio_configure(Audio *audio, bool enabled, unsigned effects);
 bool audio_configure_music(Audio *audio, const GameData *game, MusicBackend backend,
                            const char *rom_dir, const char *library, char *error, size_t error_size);
 bool audio_open(Audio *audio);
+void audio_load_bell(Audio *audio, const char *base, const char *executable);
+void audio_load_rain(Audio *audio, const char *base, const char *executable);
 void audio_close(Audio *audio);
 void audio_clear(Audio *audio);
 void audio_stop(Audio *audio);

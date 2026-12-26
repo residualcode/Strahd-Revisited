@@ -17,7 +17,7 @@ static void divine_member(Campaign *party,unsigned caster,CampaignMember *pc,uns
     case SPELL_BLESS: d->bless_until=six; break;
     case SPELL_HIDE_UNDEAD: d->hidden_until=six; break;
     case SPELL_AID:
-        d->aid_until=party->combat_tick+(class_level(source,3)+1)*1080;
+        d->aid_until=party->combat_tick+(prayer_level(source)+1)*1080;
         result->amount=campaign_roll(party,1,8,0,0);
         d->aid_hp+=(unsigned)result->amount;
         break;
@@ -46,7 +46,7 @@ static void divine_self(Campaign *party,unsigned caster,unsigned spell,SpellResu
     for (unsigned i=0;i<campaign_size(party);++i) {
         CampaignMember *pc=party->party+i;
         if (spell==SPELL_PRAYER) {
-            if (pc->hp>0) pc->divine.prayer_until=party->combat_tick+class_level(source,3)*1080;
+            if (pc->hp>0) pc->divine.prayer_until=party->combat_tick+prayer_level(source)*1080;
         } else {
             /* C+ad24 iterates party effects. Keep poison, disease,
                paralysis, lost levels and physical wounds intact. */

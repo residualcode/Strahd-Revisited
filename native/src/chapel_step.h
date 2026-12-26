@@ -49,6 +49,7 @@ static void chapel_finish(App *a) {
             CampaignMember *member = &party->party[i];
             if (member->portrait_offset >= 2*PORTRAIT_SEX_STRIDE) {
                 member->portrait_offset -= 2*PORTRAIT_SEX_STRIDE;
+                member->haunted = false;
                 changed = true;
             }
         }

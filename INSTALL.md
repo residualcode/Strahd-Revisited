@@ -5,24 +5,26 @@
 ## First launch
 
 1. Download the [player ZIP and its checksum](RELEASE-NOTES.md#downloads) for your platform. You need a supported DOS installation of each adventure you want to play. No game data or ROMs are bundled.
-2. Compare the ZIP’s SHA-256 with the value in its matching `.sha256` file. Use `shasum -a 256 FILE.zip` in Terminal on macOS or `Get-FileHash FILE.zip -Algorithm SHA256` in Windows PowerShell, replacing `FILE.zip` with the downloaded filename. Stop if the values differ.
+2. Compare the ZIP’s SHA-256 with the value in `SHA256SUMS.txt`. Use `shasum -a 256 FILE.zip` in Terminal on macOS or `Get-FileHash FILE.zip -Algorithm SHA256` in Windows PowerShell, replacing `FILE.zip` with the downloaded filename. Stop if the values differ.
 3. Extract the entire archive and launch the application as described below.
 4. In **Setup**, choose your adventure. Click **Browse** beside **Game Directory**, [select the installed game folder](#where-to-put-the-game-files) and click **Check Files**.
 5. Choose **Classic** or **Enhanced**. For Strahd, leave **AdLib** selected. Click **Save and Play** and try **Quick Start** for your first Strahd party.
 
 ### Apple silicon
 
-Open `MistEngine.app` on macOS 27 or later. The app is ad hoc signed and unnotarized.
+On Apple silicon, use macOS 27.2 or newer. Open **MistEngine.app** in Finder. This beta is ad hoc signed, without a Developer ID signature or Apple notarization. macOS may block the first launch.
+
+If the warning says Apple cannot verify the developer, first check the source and SHA-256. Only if you trust this copy, open **System Settings → Privacy & Security**, scroll to **Security**, choose **Open Anyway** for MistEngine and confirm **Open**. If the option is unavailable, the file is reported damaged or malicious, or the checksum differs, stop. Keep system protections enabled. See [Apple’s first-launch guidance](https://support.apple.com/en-us/102445).
 
 ### Windows x64
 
-Run `Play.cmd` and keep `SDL3.dll` beside `MistEngine.exe`. See the [release notes](RELEASE-NOTES.md) for native testing status.
+Windows x64 is experimental. This build was cross-compiled and checked for architecture and dependencies. Native execution of this package is unverified. Extract the entire folder and run **Play.cmd**. Keep **MistEngine.exe**, **SDL3.dll** and both WAV files together.
 
 ### Where to put the game files
 
 You can leave each DOS game where you installed it. MistEngine remembers the folder for each game when you click **Save and Play**. You only need the game you want to play.
 
-If you prefer to keep copies together, use the empty `game-data` folder in the Windows ZIP or create one beside `MistEngine.app` on macOS. Copy each complete installation into a separate subfolder, preserving filenames and subfolders. Here are example folders to select in **Browse**.
+If you prefer to keep copies together, create a `game-data` folder beside the application. Copy each complete installation into a separate subfolder, preserving filenames and subfolders. Here are example folders to select in **Browse**.
 
 | Game | Example folder to select | Files to look for inside |
 | --- | --- | --- |
@@ -41,7 +43,7 @@ If you see only the three game folders, open the one you want. Select the folder
 | macOS | `~/Library/Application Support/MistEngine/0.3` |
 | Windows | `%APPDATA%\MistEngine\0.3` |
 
-Each root contains `strahd`, `stone` and `men` folders with individual `Settings` and `Saves` directories. To use another writable folder, pass `--engine-root PATH` before other arguments. Older save banks are never imported automatically.
+Each root contains `strahd`, `stone` and `men` folders with individual `Settings` and `Saves` directories. To use another writable folder, pass `--engine-root PATH` before other arguments. A previous 0.3 installation may share the same folders. Read [save compatibility and backups](SAVE-COMPATIBILITY.md) first.
 
 ## Original game files
 
@@ -139,7 +141,7 @@ Choose the folder containing the installation.
 
 ## Strahd controls
 
-**Classic** uses the original-style 4:3 interface. **Enhanced** adds widescreen and mouselook. Press **F8** to switch profiles. Use **P** to pause in Classic or **Esc** in Enhanced.
+**Classic** uses the original-style 4:3 interface. **Enhanced** adds widescreen and mouselook. Choose the profile in Setup. See [controls and targeting](CONTROLS.md). Use **P** to pause in Classic or **Esc** in Enhanced.
 
 | Action | Controls |
 | --- | --- |
@@ -170,4 +172,4 @@ If an item falls below the view, step back and adjust your angle. **G** switches
 
 ## Redistribution
 
-Read `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` in the package before redistribution. See the [license](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md) in this repository.
+Keep [the licence](Licenses/LICENSE.txt), [component notices](THIRD-PARTY-NOTICES.md), Licenses folder and matching source together.

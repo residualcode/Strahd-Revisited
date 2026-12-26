@@ -50,7 +50,7 @@ bool hud_classic_item(InventoryArt *art, GameData *game, uint32_t *frame, unsign
 bool hud_inventory_cursor(InventoryArt *art, GameData *game, uint32_t *frame, unsigned palette,
                           unsigned type, int x, int y);
 void inventory_draw_art(InventoryArt *art, GameData *game, const Campaign *campaign,
-                        uint32_t *frame, unsigned stride, const uint32_t *palette, unsigned sheets, unsigned first);
+                        uint32_t *frame, unsigned stride, const uint32_t *palette, unsigned sheets, unsigned first, bool classic);
 InventoryRect inventory_slot_rect(const CampaignMember *member, unsigned slot);
 int inventory_slot_at(const CampaignMember *member, int x, int y);
 

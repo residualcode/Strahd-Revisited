@@ -100,11 +100,12 @@ static int launch(GameSetup *games, int argc, char **argv, bool interactive) {
     return status;
 }
 
-int main(int argc, char **argv) {
+static int run_engine(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1],"--help")) {
-        puts("MistEngine 0.3.0-alpha\n"
+        puts("MistEngine 0.3.0-beta.1 RC4\n"
              "Run without arguments or with --setup to choose a game.\n"
              "Use --game strahd, --game stone or --game men before game options.\n"
+             "Put --diagnostics first to include Munt rhythm diagnostics on stderr.\n"
              "Strahd options follow.");
     }
     const char *root = NULL;
@@ -148,4 +149,71 @@ int main(int argc, char **argv) {
         argc = 1;
     }
     return launch(&games,argc,argv,interactive);
+}
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <io.h>
+
+/* GUI executables may inherit pipes (automation), an existing console
+   or no CRT handles at all. Never replace a redirected stream. */
+static bool output_ready(FILE *file) {
+    int fd=_fileno(file);
+    if (fd<0) return false;
+    intptr_t h=_get_osfhandle(fd);
+    return h!=-1 && h!=-2 && h!=0;
+}
+
+static bool windows_output(bool command,bool *logged) {
+    if (command && (!output_ready(stdout) || !output_ready(stderr))
+        && (AttachConsole(ATTACH_PARENT_PROCESS) || GetLastError()==ERROR_ACCESS_DENIED)) {
+        if (!output_ready(stdout)) freopen("CONOUT$","w",stdout);
+        if (!output_ready(stderr)) freopen("CONOUT$","w",stderr);
+    }
+    if (output_ready(stderr)) return true;
+    char *dir=SDL_GetPrefPath("MistEngine","0.3");
+    if (dir) {
+        char path[SAVE_PATH_SIZE];
+        wchar_t wide[SAVE_PATH_SIZE];
+        if (child(path,dir,"diagnostics.log")
+            && MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,wide,SDL_arraysize(wide))
+            && _wfreopen(wide,L"a",stderr)) {
+            setvbuf(stderr,NULL,_IONBF,0);
+            *logged=true;
+        }
+        SDL_free(dir);
+    }
+    return false;
+}
+#endif
+
+static void SDLCALL diagnostic_log(void *data,int category,SDL_LogPriority priority,const char *message) {
+    (void)data;
+    (void)category;
+    (void)priority;
+    fprintf(stderr,"%s\n",message);
+}
+
+int main(int argc,char **argv) {
+    bool diagnostics=argc>1 && !strcmp(argv[1],"--diagnostics");
+#ifdef _WIN32
+    bool logged=false;
+    bool attached=windows_output(argc>1,&logged);
+#endif
+    if (diagnostics) {
+        SDL_SetLogOutputFunction(diagnostic_log,NULL);
+        SDL_SetLogPriority(SDL_LOG_CATEGORY_AUDIO,SDL_LOG_PRIORITY_DEBUG);
+        --argc;
+        ++argv;
+    }
+    int status=run_engine(argc,argv);
+#ifdef _WIN32
+    if (status && !attached) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"MistEngine",
+            logged ? "MistEngine exited with an error. See %APPDATA%\\MistEngine\\0.3\\diagnostics.log"
+                   : "MistEngine exited with an error. Run Play.cmd --diagnostics from a terminal for details.",NULL);
+    }
+#endif
+    return status;
 }
