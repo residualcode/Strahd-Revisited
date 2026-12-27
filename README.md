@@ -88,7 +88,7 @@ The road through Svalich Woods is still where you remember it. There are conside
 
 ## The Old Church
 
-The Old Church acquired a considerably more ambitious roof after a few evenings spent looking at photographs of the Black Church in Brașov, Romania.
+The Old Church has had a little work done since 1994.
 
 <p align="center">
   <a href="docs/media/forum/old-church.png">
