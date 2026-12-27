@@ -2,15 +2,20 @@
 
 **Ravenloft: Strahd's Possession Revisited** · *The Land Is Watching*
 
-[**Download the public beta · v0.3.0-beta.1**](https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.3.0-beta.1) · [Setup](#getting-started) · [Controls](#controls) · [Films](#the-land-is-watching)
+[**Download the public beta · v0.3.0-beta.1**](https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.3.0-beta.1) · [Setup](#getting-started) · [Controls](#controls) · [Films](#the-land-is-watching) · [Screenshots](#screenshots)
 
 In 1994, a wooden sign pointed the way to Barovia. If you remember that road, you can walk it again. MistEngine runs the original DOS adventure natively on Apple silicon and, experimentally, Windows x64. **You need your own installed game and CD files.** Choose Classic for the 4:3 interface or Enhanced for widescreen and optional weather.
 
 <p align="center">
-  <img src="docs/media/preview/barovia.gif" width="640" alt="The same village square gains clouds, mist, roofs and timber framing. Rain gathers on the paving beside a lone villager.">
+  <a href="https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-Evolution-of-Barovia.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/screenshots/rain.png">
+      <img src="docs/media/preview/barovia.gif" width="640" alt="The same village square gains clouds, mist, roofs and timber framing. Rain gathers on the paving beside a lone villager.">
+    </picture>
+  </a>
 </p>
 
-*One view of Barovia through successive engine builds.* [Still image](docs/media/screenshots/rain.png) · [Silent film, 25 seconds](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-Evolution-of-Barovia.mp4)
+*One view of Barovia through successive engine builds.* [Still image](docs/media/screenshots/rain.png) · [Download the silent MP4 · 0:25](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-Evolution-of-Barovia.mp4)
 
 ## Downloads
 
@@ -24,7 +29,16 @@ Choose one player ZIP. The films are optional.
 
 Follow the sign past the wet cobbles to the warmth of the tavern. Look back across the rooftops as the storm breaks.
 
-[![Castle Ravenloft lit by lightning above Barovia. Download the trailer.](docs/media/thumbnails/storm.webp)](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-The-Land-Is-Watching.mp4)
+**Lightning warning.** The preview flashes once per loop. [Still image](docs/media/forum/barovia-storm.png) · [Skip to gameplay](#two-ways-to-return-to-barovia)
+
+<p align="center">
+  <a href="https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-The-Land-Is-Watching.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/forum/barovia-storm.png">
+      <img src="docs/media/forum/barovia-storm.gif" width="640" alt="Rain falls on Barovia’s rooftops as lightning lights up Castle Ravenloft. Download the trailer.">
+    </picture>
+  </a>
+</p>
 
 [Download the MistEngine trailer · MP4 · 1:34](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-The-Land-Is-Watching.mp4) · [Film checksums](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-SHA256SUMS.txt)
 
@@ -38,6 +52,17 @@ The trailer and documentary contain lightning and thunder. Film links download v
 
 Both profiles use the same rules and native saves. Try the same party in each. In **Setup → Graphics**, Enhanced players can choose Original, Enhanced or Refined scenery. Original keeps the Enhanced controls. World quality runs from Low to Ultra. Advanced settings let you adjust forests, village roofs, dungeon lighting, fog and weather. Some effects need Refined scenery. Motion and lightning have separate controls.
 
+<p align="center">
+  <a href="docs/media/forum/dungeon-torchlight.png">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/forum/dungeon-torchlight.png">
+      <img src="docs/media/forum/dungeon-torchlight.gif" width="720" alt="Two torches light the stone passage. The party portraits and movement pad sit below the view.">
+    </picture>
+  </a>
+</p>
+
+*Back underground, with the original party portraits and a little more light.* [Still image](docs/media/forum/dungeon-torchlight.png)
+
 ### Original DOS · Classic · Enhanced
 
 [![A standing stone in the western woods in Classic. Download the three-way comparison.](docs/media/thumbnails/comparison.webp)](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-DOS-Classic-Enhanced.mp4)
@@ -45,6 +70,36 @@ Both profiles use the same rules and native saves. Try the same party in each. I
 [Download the comparison · silent MP4 · 0:39](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-DOS-Classic-Enhanced.mp4)
 
 Svalich Woods, the western woods, the lower halls, the cemetery and Barovia, in that order. Each location starts with the original DOS program in DOSBox, then shows Classic and Enhanced from a development build. Position and direction match. The wider field of view, cursor and party state can differ. The brief damage indicator in the lower halls is part of the DOS capture.
+
+## Beyond the village
+
+The road through Svalich Woods is still where you remember it. There are considerably more trees in the way now. Under **Setup → Graphics** you can adjust the woodland scenery, lighting, mist and weather.
+
+<p align="center">
+  <a href="docs/media/forum/svalich-woods.png">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/forum/svalich-woods.png">
+      <img src="docs/media/forum/svalich-woods.gif" width="720" alt="Mist drifts between the trees above a carpet of fallen leaves in Svalich Woods.">
+    </picture>
+  </a>
+</p>
+
+[Still image of Svalich Woods](docs/media/forum/svalich-woods.png)
+
+## The Old Church
+
+The Old Church acquired a considerably more ambitious roof after a few evenings spent looking at photographs of the Black Church in Brașov, Romania.
+
+<p align="center">
+  <a href="docs/media/forum/old-church.png">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/forum/old-church.png">
+      <img src="docs/media/forum/old-church.gif" width="720" alt="The steep tiled roof and pointed windows of the Old Church above the mist.">
+    </picture>
+  </a>
+</p>
+
+[Still image of the Old Church](docs/media/forum/old-church.png)
 
 ## Screenshots
 
@@ -118,7 +173,7 @@ The moment we kept coming back to was the return of two faces in the lower left.
 
 [![Thirty-Two Years in the Mists. Download the documentary.](docs/media/thumbnails/mists.webp)](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-Thirty-Two-Years-in-the-Mists.mp4)
 
-[Download the documentary · MP4 · 1:29](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-Thirty-Two-Years-in-the-Mists.mp4) · **The Evolution of Barovia** · [Silent](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-Evolution-of-Barovia.mp4) or [with wind and rain](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-Barovia-Rain.mp4) · 0:25 each
+[Download the documentary · MP4 · 1:29](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-Thirty-Two-Years-in-the-Mists.mp4) · **The Evolution of Barovia** · [Download silent MP4](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-Evolution-of-Barovia.mp4) or [Download MP4 with wind and rain](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-Barovia-Rain.mp4) · 0:25 each
 
 <details>
 <summary>From the 1994 DOS game to the 2026 engine · twelve frames</summary>
