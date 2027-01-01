@@ -98,15 +98,17 @@ Choose each rule separately in [Gameplay Options](GAMEPLAY-OPTIONS.md). Fresh se
 - Talk to residents inside their homes for new conversations. Returning companions can have something to say when you meet again.
 - In Enhanced, face a nearby walker and press **E**. Ten villagers share 130 short remarks.
 
-### Architecture
+### Architecture and visual details
+
+- **The Burgomaster’s mansion.** A stepped red-brick gable rises above the perimeter wall. Look for a small blue shield above the handles at each entrance. Inside, an armoured figure fills a stained-glass window. A mounted knight stretches across two wall panels in mosaic. Try the window at noon and again after dark.
+- **The Old Church.** Follow the vaulted approach on the first lower level to a carved frieze and an empty chair. Twelve candles have gone out. A thirteenth still burns to the right. The gallery is scenery, so you can walk past without missing a switch.
+- **The Lesser Catacombs.** Two cracked sentries and the remains of a rider emerge from the rock. Parts of their surfaces have fallen away to reveal the older stone beneath. In Enhanced, use Refined scenery and Full interior detail to see the new work.
 
 These changes appear in Enhanced.
 
 - Fixed disappearing walls when looking up or down around the cemetery and church. Closed gaps between church roofs.
 - Added roofs to three cemetery structures and corrected seven roof outlines.
 - Corrected ceiling height in tall interiors so the stonework no longer races past as you walk.
-- New stained glass catches the light above worn floor mosaics.
-- Some of the older stonework has new painted and carved details.
 
 ### Visual presentation
 

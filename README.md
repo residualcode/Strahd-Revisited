@@ -57,6 +57,12 @@ Why does a **Long Sword +2** miss more often than a plain sword? In the DOS mele
 
 The sword was only the beginning. [Read the field notes](ARCHAEOLOGY.md) on arrows with no damage die, the Thief who gets worse at picking locks, the crypt warning that comes too late and a corridor that shoots while you stand still.
 
+## A walk through Barovia
+
+The **Burgomaster’s mansion** has a new silhouette. Find the stepped gable from the street, then go inside and watch the stained glass change with the light. Beneath the **Old Church**, follow the vaults to the one candle still burning.
+
+[Architecture and visual details](CHANGELOG.md#architecture-and-visual-details) · [Screenshots](#screenshots)
+
 ## Back with your old party
 
 - **Take a walk through the village.** Face a passer-by and press **E** in Enhanced. Ten villagers have 130 short remarks between them. Visit a house or check who’s waiting at the tavern.
