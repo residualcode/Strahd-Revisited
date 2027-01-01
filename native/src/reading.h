@@ -112,6 +112,11 @@ static bool carry_tool(const App *a) {
     return lock_tool(&a->game,item);
 }
 
+static const char *warrior_power_status(CampaignCast state) {
+    return state==CAST_OK ? "ready" : state==CAST_RECOVERING ? "wait" :
+           state==CAST_UNPREPARED ? "used" : "unavailable";
+}
+
 static void pack_readout(App *a,const Campaign *party,int member,int slot,bool sheet) {
     const uint32_t ink=0xffffecd0u,gold=0xffffd689u;
     const CampaignMember *pc=&party->party[a->inventory_member];
@@ -120,7 +125,7 @@ static void pack_readout(App *a,const Campaign *party,int member,int slot,bool s
     else {
         reading(a,538,99,376,27,1,pc->name,gold);
         box(a,559,132,334,1,0xffbb8756u);
-        snprintf(s,sizeof s,"HP %d / %d      Armour class %d",pc->hp,pc->max_hp,campaign_current_ac(party,&a->game,pc));
+        snprintf(s,sizeof s,"HP %d / %d      Armour class %d",pc->hp,pc->max_hp,shown_ac(a,campaign_current_ac(party,&a->game,pc)));
         reading(a,540,141,372,21,1,s,ink);
         if (sheet) {
             ArmorParts ap;
@@ -131,8 +136,11 @@ static void pack_readout(App *a,const Campaign *party,int member,int slot,bool s
                 if (id>=0 && !(pc->identified&(1u<<slot)) && campaign_item(&a->game,id)
                     && campaign_magical_item(&a->game,id)) unknown=true;
             }
-            snprintf(s,sizeof s,"Base THAC0 %u    STR hit %+d    Damage %+d",
-                     campaign_thac0(pc),campaign_strength_attack(&a->game,pc),campaign_strength_damage(&a->game,pc));
+            bool asc=ascending_display(a);
+            if (asc) snprintf(s,sizeof s,"Base attack %+d   STR hit %+d   Damage %+d",
+                     base_attack((int)campaign_effective_thac0(&a->game,pc)),campaign_strength_attack(&a->game,pc),campaign_strength_damage(&a->game,pc));
+            else snprintf(s,sizeof s,"Base THAC0 %u    STR hit %+d    Damage %+d",
+                     campaign_effective_thac0(&a->game,pc),campaign_strength_attack(&a->game,pc),campaign_strength_damage(&a->game,pc));
             reading(a,540,173,372,19,0,s,ink);
             for (unsigned h=0;h<2;++h) {
                 CampaignHand at=campaign_hand(&a->game,pc,h);
@@ -146,21 +154,38 @@ static void pack_readout(App *a,const Campaign *party,int member,int slot,bool s
                     snprintf(s,sizeof s,"%s    Ranged    Hit on contact, no d20",side);
                 else if (!at.usable) snprintf(s,sizeof s,"%s    No available melee attack",side);
                 else if (unknown) snprintf(s,sizeof s,"%s    Identify equipment for details",side);
+                else if (asc) snprintf(s,sizeof s,"%s attack %+d   Magic %+d   Load %+d",side,
+                    attack_total(0,math.bonus,target,0),-math.weapon,-math.load);
+                else if (math.weapon<0) snprintf(s,sizeof s,"%s   THAC0 %d   Magic hit +%d   Load %+d",side,target,-math.weapon,math.load);
                 else snprintf(s,sizeof s,"%s   THAC0 %d   Weapon cost %d   Load %+d",side,target,math.weapon,math.load);
                 reading(a,540,y,372,19,0,s,gold);
                 if (!at.usable || unknown) continue;
                 int lo=(int)(at.dice*(1+at.per_die))+at.strength_damage;
                 int hi=(int)(at.dice*(at.sides+at.per_die))+at.strength_damage;
-                if(id==HAND_HARM) snprintf(s,sizeof s,"Harm leaves 0-3 HP");
+                int magic=campaign_magic_damage(&a->game,id);
+                lo+=magic; hi+=magic;
+                if (magic) snprintf(s,sizeof s,"%ud%u   Magic +%d   %d-%d total    %.2f s",at.dice,at.sides,
+                    magic,lo<1?1:lo,hi<1?1:hi,at.recovery*CAMPAIGN_TICK_SECONDS);
+                else if(id==HAND_HARM) snprintf(s,sizeof s,"Harm leaves 0-3 HP");
                 else snprintf(s,sizeof s,"%ud%u  %+d each    %d-%d damage    %.2f s",at.dice,at.sides,
                     (int)at.per_die,lo<1?1:lo,hi<1?1:hi,at.recovery*CAMPAIGN_TICK_SECONDS);
                 reading(a,540,y+23,372,18,0,s,ink);
-                snprintf(s,sizeof s,"Roll %+d    Ready in %.2f s",math.bonus,
+                snprintf(s,sizeof s,asc ? "Die bonus %+d included   Ready in %.2f s" : "Roll %+d    Ready in %.2f s",math.bonus,
                     pc->hand_ready[h]>party->combat_tick?(pc->hand_ready[h]-party->combat_tick)*CAMPAIGN_TICK_SECONDS:0.);
+                if (math.focus)
+                    snprintf(s,sizeof s,"%s +1 hit incl.   Roll %+d   Ready %.2f s",
+                        math.focus==FOCUS_FIGHTER ? "Fighter" : "Ranger",math.bonus,
+                        pc->hand_ready[h]>party->combat_tick?(pc->hand_ready[h]-party->combat_tick)*CAMPAIGN_TICK_SECONDS:0.);
                 reading(a,540,y+44,372,17,0,s,ink);
             }
             box(a,540,362,372,1,0xffbb8756u);
-            snprintf(s,sizeof s,"Base AC %d    Dexterity %+d    Load %+d",pc->base_armor_class,ap.dex,ap.load);
+            if (asc) {
+                ap.dex=protection_change(ap.dex); ap.load=protection_change(ap.load);
+                ap.body=protection_change(ap.body); ap.head=protection_change(ap.head);
+                ap.hands=protection_change(ap.hands); ap.ring=protection_change(ap.ring);
+                ap.effects=protection_change(ap.effects);
+            }
+            snprintf(s,sizeof s,"Base AC %d    Dexterity %+d    Load %+d",shown_ac(a,pc->base_armor_class),ap.dex,ap.load);
             reading(a,540,374,372,19,0,s,gold);
             if (!unknown) {
                 snprintf(s,sizeof s,"Body and wrist %+d    Head %+d    Hands %+d",ap.body,ap.head,ap.hands);
@@ -168,8 +193,16 @@ static void pack_readout(App *a,const Campaign *party,int member,int slot,bool s
                 snprintf(s,sizeof s,"Ring %+d    Temporary effects %+d",ap.ring,ap.effects);
                 reading(a,540,425,372,18,0,s,ink);
             }
-            reading(a,540,461,372,17,0,"Lower THAC0 is better. Costs raise THAC0.",ink);
-            reading(a,540,485,372,17,0,"STR hit lowers THAC0. Roll adds to d20.",ink);
+            if (a->game.improved_equipment && gp_requires_improved(pc))
+                reading(a,540,444,372,17,0,"Heavy armour blocks inspection. Picks still work.",gold);
+            reading(a,540,461,372,17,0,asc ? "Higher AC and attack are better." : "Lower THAC0 is better. Costs raise THAC0.",ink);
+            if (a->game.expanded_warrior && pc->classes[0]==1) {
+                unsigned who=a->inventory_member;
+                snprintf(s,sizeof s,"Lay on Hands %s (max %u)   Turn %s",
+                    warrior_power_status(campaign_spell_status(&a->game,party,who,SPELL_LAY_HANDS)),
+                    2u*pc->levels[0],warrior_power_status(campaign_spell_status(&a->game,party,who,SPELL_TURN)));
+                reading(a,540,485,372,17,0,s,gold);
+            } else reading(a,540,485,372,17,0,asc ? "Hand totals include STR and die bonuses." : "STR hit lowers THAC0. Roll adds to d20.",ink);
             reading(a,540,506,372,16,1,"C    Return to equipment",gold);
             return;
         } else {
@@ -230,5 +263,6 @@ static void pack_readout(App *a,const Campaign *party,int member,int slot,bool s
     reading(a,540,466,372,17,0,campaign_size(party)>2 ? "F keys   Swap places      PgUp / PgDn   Party" :
         "Click to select, then click a destination.",ink);
     reading(a,540,495,372,18,1,carry_tool(a) ? "Carry to lock    /    Click, drop or I" :
+        a->item_selected ? "I   Carry item into adventure   /   Esc   Cancel" :
         "I  /  Esc     Return to adventure",gold);
 }

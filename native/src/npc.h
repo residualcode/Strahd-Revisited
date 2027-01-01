@@ -3,7 +3,7 @@
 
 #include "campaign.h"
 
-enum { NPC_PYRE = 3, NPC_HELLHOUND = 7, NPC_WEREWOLF = 21, NPC_LIVING_WALL = 33, NPC_ALBINO = 80 };
+enum { NPC_SPECTRE=20, NPC_WIGHT=30, NPC_PYRE = 3, NPC_HELLHOUND = 7, NPC_WEREWOLF = 21, NPC_LIVING_WALL = 33, NPC_ALBINO = 80 };
 
 /* CODE.2+201f7 waits two BIOS ticks between ordinary world updates.
    Keep the existing units for saved fractional phases and scenery. */
@@ -32,6 +32,7 @@ typedef struct {
     uint8_t wildlife_tick; /* Wildlife lifetime, or remaining strides for village walkers. */
     int hp;
     bool awake, alternate_hit, slowed, held, turned;
+    bool pacified; /* Derived on entry, never written to a save. */
     NpcPhase phase;
     NpcDisposition disposition;
 } NpcActor;

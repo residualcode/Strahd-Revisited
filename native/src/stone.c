@@ -354,7 +354,7 @@ static void held_input(Stone *s,double dt) {
 }
 
 static int play(Stone *s,bool movie,bool test,const char *save,bool accelerate,const char *settings) {
-    SDL_Window *window=SDL_CreateWindow("MistEngine | Stone Prophet",960,720,SDL_WINDOW_RESIZABLE);
+    SDL_Window *window=SDL_CreateWindow("MistEngine v0.3.0-beta.2 | Kingdoms in the Mist | Stone Prophet",960,720,SDL_WINDOW_RESIZABLE);
     if (!window) return 1;
     SDL_Renderer *renderer=accelerate ? SDL_CreateRenderer(window,NULL) : NULL;
     if (!renderer) renderer=SDL_CreateRenderer(window,"software");
@@ -517,6 +517,7 @@ static int play(Stone *s,bool movie,bool test,const char *save,bool accelerate,c
 
 int stone_main(int argc,char **argv,const char *settings) {
     static Stone s;
+    bool enhanced=false;
     const char *data="game-data",*save="Saves/expedition.sp9",*png=NULL,*route=NULL,*load=NULL;
     bool create=false,intro=false,smoke=false,bench=false,accelerate=false;
     for (int i=1;i<argc;i++) {
@@ -528,11 +529,12 @@ int stone_main(int argc,char **argv,const char *settings) {
         else if (!strcmp(argv[i],"--accelerate")) accelerate=true;
         else if (!strcmp(argv[i],"--smoke")) smoke=true;
         else if (!strcmp(argv[i],"--benchmark")) bench=true;
-        else if (!strcmp(argv[i],"--enhanced")) s.enhanced=true;
+        else if (!strcmp(argv[i],"--enhanced")) enhanced=true;
         else if (!strcmp(argv[i],"--capture") && i+1<argc) png=argv[++i];
         else if (!strcmp(argv[i],"--route") && i+1<argc) route=argv[++i];
         else return 2;
     }
+    s.enhanced=enhanced;
     int result=1;
     if (!SDL_Init(SDL_INIT_VIDEO)) goto done;
     if (!gd_open_stone(&s.game,data) || !stone_prepare(&s) || !(create ? stone_create(&s) : stone_start(&s))) goto done;
@@ -619,6 +621,9 @@ int stone_main(int argc,char **argv,const char *settings) {
 done:
     if (result) fprintf(stderr,"Stone Prophet: %s %s\n",s.game.error,SDL_GetError());
     stone_close(&s);
+    /* The backing storage survives a return to the launcher. Its contents
+       all belong to the closed session, including creator and audio state. */
+    memset(&s,0,sizeof s);
     SDL_Quit();
     return result;
 }

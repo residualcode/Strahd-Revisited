@@ -28,6 +28,8 @@ typedef struct {
     unsigned overlay, overlay_x, overlay_y; /* One-based static layer, relative to the 144x200 portrait. */
     bool party_portrait; /* Use the selected party speaker on the live adventure scene. */
     bool has_portrait, recruitment_blocked, chapel_key_given;
+    bool renew_cleric_offer; /* Enhanced, after the gate key was already awarded. */
+    unsigned tavern_greeting; /* One-based, text-only reunion with Mischa. */
     unsigned local_bits;
     unsigned received; /* Last successful item grant plus one, for the exit notice. */
     bool received_in_pack;

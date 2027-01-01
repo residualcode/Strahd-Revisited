@@ -39,7 +39,7 @@ typedef struct {
     uint8_t mage_slots[20][8], priest_slots[20][8], paladin_slots[20][8], wisdom_bonus[8][8], intelligence_tiers[21];
     uint8_t book_entries[2][8];
     uint8_t scroll_spell[35], known_limit[21];
-    uint8_t missile_dice[7][4], missile_launch[7];
+    uint8_t missile_dice[9][4], missile_launch[9];
     OriginalStartingKit starting_kits[15*6];
     size_t starting_kit_count;
     int32_t creation_constitution[41];

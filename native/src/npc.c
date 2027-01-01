@@ -84,6 +84,14 @@ static void enter_crypt(NpcArea *area, GameData *game, GdMap *map, Campaign *cam
     }
 }
 
+/* C+17c14 -> 18195 suppresses the guard after both blessings.
+   Derive this on every entry, including restoration of a pre-fix area. */
+static void crypt_guard(NpcArea *area,const GdMap *map,const Campaign *c) {
+    for (unsigned i=0;i<area->count;i++)
+        if (map->placements[i].type_id==15)
+            area->actors[i].pacified=campaign_flag(c,40) && campaign_flag(c,41);
+}
+
 bool npc_enter(NpcWorld *world, GameData *game, GdMap *map, Campaign *campaign, unsigned level) {
     if (!world->areas) {
         world->areas = calloc(game->levels.count, sizeof(*world->areas));
@@ -98,6 +106,7 @@ bool npc_enter(NpcWorld *world, GameData *game, GdMap *map, Campaign *campaign, 
         if (count != area->count) return false;
         for (unsigned i = 0; i < count; ++i)
             if (area->actors[i].record_offset != map->placements[i].record_offset) return false;
+        if (level == 15) crypt_guard(area,map,campaign);
         if (level == 12) enter_crypt(area,game,map,campaign);
         return true;
     }
@@ -116,6 +125,7 @@ bool npc_enter(NpcWorld *world, GameData *game, GdMap *map, Campaign *campaign, 
             actor->disposition = NPC_NONCOMBATANT;
     }
     area->initialized = true;
+    if (level == 15) crypt_guard(area,map,campaign);
     if (level == 12) enter_crypt(area,game,map,campaign);
     return true;
 }
@@ -127,8 +137,12 @@ void npc_world_free(NpcWorld *world) {
 }
 
 bool npc_present(const NpcActor *actor, unsigned level, unsigned type, unsigned hour) {
-    if (!actor->def.supported || actor->hp <= 0 || actor->disposition == NPC_RELEASED) return false;
+    if (!actor->def.supported || actor->pacified || actor->hp <= 0 || actor->disposition == NPC_RELEASED) return false;
     if (level == 29 && type == 8 && actor->disposition != NPC_HOSTILE) return false;
+    /* CODE.2 +17b2e and +17b91 hide living records on entry.
+       The saved entry hour stays fixed through rest and reload. */
+    if ((type==0 && (level==18 || level==31)) || (level==18 && type==17))
+        return hour<=4 || hour>=21;
     if (level==11 && (type==24 || type==26)) return hour<=4 || hour>=21;
     /* CODE.2 +17ae9 and +17af8 share +17bb5 on western woods entry. */
     if (level==24 && (type==NPC_WEREWOLF || type==NPC_ALBINO)) return hour<=4 || hour>=21;
@@ -271,8 +285,10 @@ void animation_advance(AnimationClock *clock, double seconds) {
 }
 
 void npc_project_idle(GameData *game, GdMap *map, AnimationClock clock, double eye_x, double eye_y) {
-    for (unsigned i = 0; i < map->placement_count && map->placements[i].kind == GD_PLACEMENT_NPC; ++i) {
+    /* A returning guest can appear after the original scenery records. */
+    for (unsigned i = 0; i < map->placement_count && !map->placements[i].player_drop; ++i) {
         GdPlacement *record = &map->placements[i];
+        if (record->kind != GD_PLACEMENT_NPC) continue;
         const uint8_t *def = campaign_npc(game, record->type_id);
         /* The original stationary branch uses a pose table in the movement field. */
         if (!def || (def[0x38] & 0x7e) != 8 || !def[0x19] || def[0x19] > 8) continue;
@@ -282,12 +298,20 @@ void npc_project_idle(GameData *game, GdMap *map, AnimationClock clock, double e
         uint64_t ticks = clock.ticks;
         unsigned pose = ticks ? (unsigned)((1+(ticks-1)/(delay+1)) % def[0x19]) : 0;
         unsigned sector = directions == 8 ? viewing_sector(record, record->raw[10] & 7u, eye_x, eye_y) : 0;
+        /* Mischa's added tavern placement has no original record. Only
+           views 0..2 contain pixels in each idle pose. Use the same
+           pose facing forward for the five empty views so drawing and
+           picking agree. Leave the original story placement alone. */
+        if (game->game_id==GD_STRAHD && record->type_id==44 &&
+            !record->record_offset && directions==8 && sector>=3) sector=0;
         record->frame_offset = (uint16_t)(def[0x29+pose]*directions + sector);
     }
 }
 
 void npc_project_to_map(const NpcArea *area, GdMap *map, unsigned level,
                         double eye_x, double eye_y) {
+    (void)eye_x;
+    (void)eye_y;
     for (unsigned i = 0; i < area->count; ++i) {
         const NpcActor *actor = &area->actors[i];
         GdPlacement *record = &map->placements[i];
@@ -297,9 +321,12 @@ void npc_project_to_map(const NpcArea *area, GdMap *map, unsigned level,
             record->hidden=actor->wildlife_tick==UINT8_MAX;
             record->x_fixed=actor->x_fixed;
             record->y_fixed=actor->y_fixed;
-            unsigned pose=actor->wildlife_tick ? (actor->wildlife_tick-1)%frames : 0;
-            unsigned sector=dirs==8 ? viewing_sector(record,actor->heading,eye_x,eye_y) : 0;
-            record->frame_offset=(uint16_t)(pose*dirs+sector);
+            /* +2b9ae uses the crow's upper two cycle bits as well as
+               its three gait bits. The saved tick already contains both. */
+            unsigned phase=record->hidden || !actor->wildlife_tick ? 0 : actor->wildlife_tick-1;
+            record->frame_offset=(uint16_t)(record->type_id==81 ? phase : phase%frames*dirs);
+            record->pose_views=dirs==8 ? 8 : 0;
+            record->pose_heading=(uint8_t)actor->heading;
             continue;
         }
         if (record->in_bounds && village_walker(level,record->type_id,actor)) {

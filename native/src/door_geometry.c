@@ -12,7 +12,10 @@ bool door_panel_hit(double opening, double along, double *texture_along) {
         return true;
     if (along < 0 || along >= 1 || opening >= 1) return false;
     double edge = (1-opening)*0.5;
-    if (opening > 0 && along > edge && along < 1-edge) return false;
+    /* Exact panel edges block. A moving door can accumulate a few
+       ulps of error from different partitions of the same travel time. */
+    const double roundoff = 1e-12;
+    if (opening > 0 && along > edge+roundoff && along < 1-edge-roundoff) return false;
     double sample = along < 0.5 ? along + opening*0.5 : along - opening*0.5;
     if (texture_along) *texture_along = sample;
     return true;

@@ -61,7 +61,8 @@ static const GraphicOption gx_catalog[] = {
     [FX_ASH]={"Undead Forest","Fade the ochre soil beneath the dead trees.",GX_DETAIL,{2,1,0,0}},
     [FX_MODELS]={"Opening assassin","Experimental voxel model for the first encounter only.",GX_TOGGLE,{0,0,0,1}},
     [FX_CREATURE]={"Creature effects","Extra shading and effects on supported creatures.",GX_DETAIL,{2,1,0,0}},
-    [FX_WEAVE]={"Magic effects","Spell lighting and impact detail. Motion adds sparks.",GX_DETAIL,{2,1,1,0}},
+    [FX_SPELL]={"Dynamic Spell Lighting","Moving lights and impact glow. Reduced limits the work per frame.",{"REDUCED","FULL","OFF"},{2,0,0,1}},
+    [FX_WEAVE]={"Magic effects","Spell detail and magic lighting. Motion adds sparks.",GX_DETAIL,{2,1,1,0}},
     [FX_CRT]={"Monitor filter","Simulate CRT scanlines. Adds a screen processing pass.",{"OFF","SUBTLE","CLASSIC VGA","ARCADE"},GX_LEAVE},
     [FX_VIGNETTE]={"Screen edges","Darken the edges of the CRT image. Preset follows filter.",{"PRESET","OFF","SOFT","DEEP"},GX_LEAVE}
 };
@@ -74,7 +75,7 @@ typedef struct { const char *title; unsigned count, ids[9]; } GraphicsPage;
 static const GraphicsPage gx_pages[]={
     {"Overview",9,{FX_MASTER,GX_PRESET,FX_RENDERER,GX_DISPLAY,GX_SIZE,GX_ADVANCED,GX_RESET,GX_APPLY,GX_CANCEL}},
     {"World",9,{FX_OUTDOORS,FX_ROADSIDE,FX_DISTANT,FX_ROOFS,FX_GOTHIC,FX_DETAIL,FX_INTERIOR,FX_ASSIST,GX_BACK}},
-    {"Lighting",4,{FX_LIGHT,FX_VOLUME,FX_FOG,GX_BACK}},
+    {"Lighting",5,{FX_LIGHT,FX_VOLUME,FX_FOG,FX_SPELL,GX_BACK}},
     {"Atmosphere",8,{FX_SKY,FX_AIR,FX_MOTION,FX_WEATHER,FX_LIGHTNING,FX_MISTS,FX_BELL,GX_BACK}},
     {"Regions",9,{FX_CANOPY, FX_LITTER, FX_CHAPEL, FX_VAULT, FX_SEEP, FX_SPLASH, FX_PAVING, FX_ASH, GX_BACK}},
     {"Picture",7,{FX_MODELS,FX_CREATURE,FX_WEAVE,FX_CRT,FX_VIGNETTE,FX_OBSERVE_KEY,GX_BACK}}
@@ -99,6 +100,8 @@ static const char *gx_reason(const GraphicsEditor *e,unsigned id) {
     if (!v[FX_MASTER]) return "Select Enhanced or Refined to enable this option.";
     if (id==FX_VIGNETTE && !v[FX_CRT]) return "Enable a monitor filter first.";
     if (id>=FX_AIR && id<FX_COUNT && v[FX_OUTDOORS]!=2) return "Requires Refined outdoor scenery.";
+    if (id==FX_SPELL) return !v[FX_LIGHT] ? "Enable Dynamic lighting first." :
+        v[FX_WEAVE]==2 ? "Enable Magic effects in Picture first." : NULL;
     if (id>=FX_CANOPY && id<FX_COUNT) {
         if (v[FX_AIR]==2) return "Enable Living Atmosphere first.";
         if (id==FX_BELL && v[FX_CHAPEL]==2) return "Enable Old Church in Regions first.";

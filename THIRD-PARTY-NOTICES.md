@@ -12,3 +12,21 @@ System frameworks and the operating system runtime are supplied by the platform.
 ## Environmental audio
 
 Some environmental sound effects were generated using OpenAI Sound and edited for MistEngine.
+
+The two effects are woodland-rain.wav and midnight-bell.wav. Music, instrument patches, speech and original game effects come from the player's own game data.
+
+## Artwork
+
+### Transformation portraits
+
+The Wolf, Raven and Adder portraits in The Old Ways were adapted from images generated with OpenAI’s ChatGPT. The project converted them to indexed colour and refined individual pixels.
+
+### Companion scene
+
+The Enhanced companion scene uses cinematic frames and other artwork from your installed copy of the game. MistEngine composes the scene during playback.
+
+## Source and credits
+
+The source archive identifies the modified emu8950 and emuadpcm sources in native/vendor/emu8950/README.md. The optional interface is based on Munt libmt32emu 2.8.6. See Licenses/mt32emu/NOTICE.md for its source and credits.
+
+The original games, their names, characters and settings belong to their respective rights holders. MistEngine is an independent project. The project licence grants no rights to the original games.

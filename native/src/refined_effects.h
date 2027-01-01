@@ -23,55 +23,58 @@ static void local_source(const App *a,const SceneCamera *c,Atmosphere *field,
         l->visible[j][k]=light_cell(a,x,y,l->x0+k,l->y0+j,true);
 }
 
-static uint32_t weave_colour(unsigned spell) {
-    switch (spell) {
-    case SPELL_FIREBALL: case SPELL_BURNING_HANDS: case SPELL_SCORCHER:
-    case SPELL_FLAME_ARROW: case SPELL_FLAME_STRIKE: return 0xff7321;
-    case SPELL_ICE_KNIFE: case SPELL_CONE_COLD: case SPELL_ICE_STORM:
-    case SPELL_FREEZING_SPHERE: return 0x64d6ff;
-    case SPELL_LIGHTNING: return 0x908eff;
-    case SPELL_MAGIC_MISSILE: return 0xbd71ff;
-    case SPELL_CURE_LIGHT: case SPELL_CURE_SERIOUS: case SPELL_CURE_CRITICAL:
-    case SPELL_HEAL: case SPELL_LAY_HANDS: case SPELL_TURN: case SPELL_BLESS:
-    case SPELL_PRAYER: case SPELL_AID: return 0xffc054;
-    default: return 0;
+static unsigned spell_lighting(const App *a) {
+    if (!effect(a,FX_LIGHT) || !refined_option(a,FX_WEAVE)) return 0;
+    unsigned setting=effect(a,FX_SPELL);
+    return setting==2 ? 0 : setting+1;
+}
+
+static void magic_source(const App *a,const SceneCamera *c,Atmosphere *f,float x,float y,
+                         float z,Radiance r,float energy,float vx,float vy) {
+    float dx=x-c->x,dy=y-c->y;
+    if (dx*dx+dy*dy>=64 || dx*cos(c->yaw)+dy*sin(c->yaw)<-r.radius || energy<.01f) return;
+    unsigned index=f->count;
+    local_source(a,c,f,x,y,z,energy,r.colour);
+    if (f->count==index) return;
+    AtmosLight *l=&f->lights[index];
+    l->radius2=r.radius*r.radius;
+    if (r.directional) {
+        l->axis_f=vx*cos(c->yaw)+vy*sin(c->yaw);
+        l->axis_r=vx*sin(c->yaw)-vy*cos(c->yaw);
     }
 }
 
 static void weave_sources(App *a,const SceneCamera *c,Atmosphere *f,struct Air air) {
-    unsigned level=refined_option(a,FX_WEAVE);
-    if (!level || a->dialogue.stage!=DIALOGUE_CLOSED) return;
-    float gain=level==2 ? .91f:.42f;
-    SpellFx fx=a->spell_fx;
-    uint32_t hue=weave_colour(fx.spell);
-    if (fx.duration && hue && !fx.immune) {
-        float t=atm_unit(fx.age/fx.duration);
-        if (!campaign_aimed_spell(fx.spell)) {
-            /* Let the pool rise into view under the party, without
-               claiming a heal amount or confirming a turning result. */
-            local_source(a,c,f,a->x+.38*cos(c->yaw),a->y+.38*sin(c->yaw),
-                         .36f,1.53f*gain*sinf(PI*t),hue);
-        } else if (fx.target<a->map.placement_count) {
-            const GdPlacement *p=&a->map.placements[fx.target];
-            float x=p->x_fixed/65536.f,y=p->y_fixed/65536.f;
-            double sx,sy,scale;
-            if (p->in_bounds && !p->hidden && scene_impact(&a->game,p,c,&sx,&sy,&scale) &&
-                sx>=0 && sx<c->width && sy>=0 && sy<c->height && line_to_entity(a,x,y,16,false)) {
-                /* spell_impact draws the resolved cast over a .32 flight.
-                   Reproject its on-screen interpolation into view depth. */
-                bool vertical=fx.spell==SPELL_FLAME_STRIKE || fx.spell==SPELL_ICE_STORM;
-                float k=vertical ? 1 : atm_unit(t/.32f);
-                float distance=hypotf(x-a->x,y-a->y);
-                float q=k/(k+(1-k)*fmaxf(1,distance*.68f));
-                float pulse=atm_unit(t*11)*atm_unit((1-t)*1.75f);
-                float energy=(fx.spell==SPELL_FIREBALL?2.45f:1.55f)*gain*pulse;
-                local_source(a,c,f,a->x+(x-a->x)*q,a->y+(y-a->y)*q,
-                             vertical ? 1.24f : .45f+.32f*q,energy,hue);
-            }
+    unsigned level=spell_lighting(a);
+    if (a->dialogue.stage!=DIALOGUE_CLOSED) return;
+    float gain=level==2 ? 1.f:.64f;
+    unsigned limit=f->count+(level==2 ? 6 : 3);
+    float clock=(a->campaign.combat_tick%36000)*CAMPAIGN_TICK_SECONDS;
+    if (level) {
+        for (unsigned i=a->weave.count;i && f->count<limit;i--) {
+            LightPulse p=a->weave.pulse[i-1];
+            Radiance r=radiance(p.spell);
+            float strength=atm_unit(p.age/r.attack+.22f)*atm_unit(1-(p.age-r.attack-r.sustain)/r.decay);
+            strength*=1+r.variation*sinf(clock*37+p.x);
+            magic_source(a,c,f,p.x,p.y,p.spell==SPELL_FLAME_STRIKE?1.12f:.72f,r,
+                         gain*p.gain*r.peak*strength,p.dx,p.dy);
+        }
+        for (unsigned i=0;i<a->bolt_count+a->trap.count && f->count<limit;i++) {
+            const SpellFlight *b=i<a->bolt_count ? a->bolts+i : NULL;
+            unsigned j=b ? 0 : i-a->bolt_count;
+            unsigned id=b ? b->spell : a->trap.lightning[j] ? SPELL_LIGHTNING : SPELL_FIREBALL;
+            Radiance r=radiance(id);
+            float x=b ? b->x : (a->level==0 ? TOWER_TRAP_X : a->level==6 && !a->trap.timed[j] ? AREA_TRAP_X : a->trap.x[j])/65536.f;
+            float y=b ? b->y : a->trap.y[j]/65536.f;
+            float variation=1+r.variation*sinf(41*clock+i*17);
+            float d=b ? hypotf(b->vx,b->vy) : 0;
+            magic_source(a,c,f,x,y,EYE_HEIGHT,r,gain*r.flight*variation,
+                         d ? b->vx/d:0,d ? b->vy/d:0);
         }
     }
-    if (a->enemy_fx.duration && a->enemy_fx.spell==SPELL_FIREBALL)
-        local_source(a,c,f,a->x,a->y,.51f,gain*atm_unit(1-a->enemy_fx.age/a->enemy_fx.duration),0xff6321);
+    unsigned detail=refined_option(a,FX_WEAVE);
+    if (!detail) return;
+    gain=detail==2 ? .91f : .42f;
     /* Only the visible Ivlis exit artwork. No coordinates of unseen
        destinations, invisible teleporters or unexplored puzzle cells. */
     if (a->level==5) for (unsigned i=0;i<a->map.placement_count;++i) {
@@ -85,7 +88,7 @@ static void weave_sources(App *a,const SceneCamera *c,Atmosphere *f,struct Air a
 }
 
 static void weave_sparks(StrikeCanvas v,SpellFx fx) {
-    uint32_t rgb=weave_colour(fx.spell);
+    uint32_t rgb=radiance(fx.spell).colour;
     if (!rgb || !campaign_aimed_spell(fx.spell)) return;
     double t=fx.age/fx.duration;
     if (t<.32) {
@@ -109,8 +112,8 @@ static void weave_sparks(StrikeCanvas v,SpellFx fx) {
 
 /* Scene depth is camera-forward distance, before pitch. Reproject
    droplets in world space, including when the player looks up. */
-static void water_glint(const App *a,const SceneCamera *c,uint32_t *pixels,unsigned stride,
-                        double x,double y,double z,unsigned alpha,int length) {
+static void water_streak(const App *a,const SceneCamera *c,uint32_t *pixels,unsigned stride,
+                        double x,double y,double z,unsigned alpha,int length,unsigned daylight) {
     double dx=cos(c->yaw),dy=sin(c->yaw),u=x-c->x,v=y-c->y;
     double f=u*dx+v*dy, r=u*dy-v*dx, h=z-c->eye_height;
     double sn=sin(c->pitch),cs=cos(c->pitch),d=f*cs+h*sn;
@@ -123,8 +126,21 @@ static void water_glint(const App *a,const SceneCamera *c,uint32_t *pixels,unsig
         if ((unsigned)col>=c->width || (unsigned)py>=c->height ||
             a->surface_depth[py*c->width+col]<=f) continue;
         uint32_t *p=&pixels[py*stride+col];
-        *p=sky_mix(*p,0xffa4b4bf,alpha*(length-j)/length);
+        /* A fixed grey drop vanishes into daylight mist. Lift the
+           reflection smoothly with the brightness behind this pixel. */
+        uint32_t glint=0xffa4b4bf;
+        if (daylight) {
+            unsigned luma=((*p>>16&255)+2*(*p>>8&255)+(*p&255))/4;
+            unsigned lift=luma<=36 ? 0 : luma>=136 ? daylight : (luma-36)*daylight/100;
+            glint=sky_mix(glint,0xffedf6ff,lift);
+        }
+        *p=sky_mix(*p,glint,alpha*(length-j)/length);
     }
+}
+
+static void water_glint(const App *a,const SceneCamera *c,uint32_t *pixels,unsigned stride,
+                        double x,double y,double z,unsigned alpha,int length) {
+    water_streak(a,c,pixels,stride,x,y,z,alpha,length,0);
 }
 
 static void ceiling_drips(const App *a,const SceneCamera *c,uint32_t *pixels,unsigned stride,double now,bool splash,bool decay) {

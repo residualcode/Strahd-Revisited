@@ -31,7 +31,7 @@ enum {
     SAVE_FORMAT_WARDS = 6, SAVE_FORMAT_DIVINE = 7,
     SAVE_FORMAT_NOTES = 8, SAVE_FORMAT_COMBINED = 9, SAVE_FORMAT_HANDS = 10,
     SAVE_FORMAT_SENSES = 11, SAVE_FORMAT_CONTAINERS = 12, SAVE_FORMAT_STORAGE = 13, SAVE_FORMAT_MAP_PINS = 14, SAVE_FORMAT_WILDLIFE = 15, SAVE_FORMAT_TAVERN = 16,
-    SAVE_FORMAT_POTIONS = 17, SAVE_FORMAT_WANDS = 18, SAVE_FORMAT_DRAIN = 19,
+    SAVE_FORMAT_POTIONS = 17, SAVE_FORMAT_WANDS = 18, SAVE_FORMAT_DRAIN = 19, SAVE_FORMAT_WARD = 20, SAVE_FORMAT_THAC0 = 21, SAVE_BARD_V1 = 0x42440101, SAVE_DRUID_V1 = 0x44520101,
     HEADER_SIZE = 24, MAX_PAYLOAD = 1024*1024,
     MAX_AREAS = 256, MAX_ACTORS = 8192, MAX_DOORS = 4096, MAX_CHANGES = 4096
 };
@@ -49,7 +49,8 @@ const char *save_message(SaveResult result) {
     static const char *const messages[] = {
         "OK", "EMPTY SLOT", "SLOT ALREADY OCCUPIED", "SAVE DIRECTORY UNAVAILABLE OR INSIDE ORIGINAL DATA",
         "SAVE FILE COULD NOT BE READ OR WRITTEN", "SAVE IS DAMAGED OR INCOMPLETE", "SAVE VERSION IS UNSUPPORTED",
-        "SAVE REQUIRES DIFFERENT ORIGINAL GAME DATA", "INVALID ADVENTURE STATE", "NOT ENOUGH MEMORY"
+        "SAVE REQUIRES DIFFERENT ORIGINAL GAME DATA", "INVALID ADVENTURE STATE", "NOT ENOUGH MEMORY",
+        "USE ENHANCED AND IMPROVED MULTICLASS EQUIPMENT", "EXPERIMENTAL PARTY REQUIRES THE OLD WAYS"
     };
     return messages[result];
 }
@@ -337,7 +338,14 @@ const char *profile_name(ExperienceProfile profile) {
 }
 
 /* The optional final line is fixed-width. Old files end immediately. */
-static bool read_audio_defaults(FILE *file, AudioDefaults *out, GraphicsSettings *graphics) {
+static bool read_audio_defaults(FILE *file, AudioDefaults *out, GraphicsSettings *graphics, bool *party_identify, bool *plane,
+                                bool *archery, bool *weapons, bool *pursuit, bool *ascending, bool *multiclass, bool *saves, bool *companions, bool *thief, WarriorMode *warrior, bool *equipment, bool *locks) {
+    *saves=*companions=*thief=*warrior=*equipment=*locks=false;
+    *multiclass=false;
+    *ascending=false;
+    *archery=*weapons=*pursuit=false;
+    *plane=false;
+    *party_identify=false;
     char line[17];
     size_t n = fread(line, 1, sizeof(line), file);
     if (ferror(file)) return false;
@@ -350,6 +358,101 @@ static bool read_audio_defaults(FILE *file, AudioDefaults *out, GraphicsSettings
     unsigned effects = (line[10]-'0')*100 + (line[11]-'0')*10 + line[12]-'0';
     if (music > 100 || effects > 100) return false;
     *out = (AudioDefaults){music, effects, line[14]=='1', line[15]=='1', true};
+    /* The optional gameplay line precedes graphics, leaving old records
+       byte-identical with the original caster-only scope. */
+    int lead=fgetc(file);
+    if (lead=='i') {
+        char scope[16];
+        if (!fgets(scope,sizeof scope,file) || strcmp(scope,"dentify=party\n")) return false;
+        *party_identify=true;
+        lead=fgetc(file);
+    }
+    if (lead=='p') {
+        char mode[18];
+        if (!fgets(mode,sizeof mode,file) || strcmp(mode,"lane=improved\n")) return false;
+        *plane=true;
+        lead=fgetc(file);
+    }
+    if (lead=='a') {
+        char mode[24];
+        if (!fgets(mode,sizeof mode,file) || strcmp(mode,"rchery=improved\n")) return false;
+        *archery=true;
+        lead=fgetc(file);
+    }
+    if (lead=='w') {
+        /* Both optional records begin with w. Leave warrior in its
+           canonical later position even when weapons is omitted. */
+        int second=fgetc(file);
+        if (second=='e') {
+            char mode[24];
+            if (!fgets(mode,sizeof mode,file) || strcmp(mode,"apons=improved\n")) return false;
+            *weapons=true;
+            lead=fgetc(file);
+        } else if (second!='a' || ungetc(second,file)==EOF) return false;
+    }
+    if (lead=='h') {
+        char mode[24];
+        if (!fgets(mode,sizeof mode,file) || strcmp(mode,"unt=improved\n")) return false;
+        *pursuit=true;
+        lead=fgetc(file);
+    }
+    if (lead=='c') {
+        char mode[24];
+        if (!fgets(mode,sizeof mode,file) || strcmp(mode,"lass=ascending\n")) return false;
+        *ascending=true;
+        lead=fgetc(file);
+    }
+    if (lead=='m') {
+        char mode[24];
+        if (!fgets(mode,sizeof mode,file) || strcmp(mode,"ulticlass=improved\n")) return false;
+        *multiclass=true;
+        lead=fgetc(file);
+    }
+    if (lead=='s') {
+        /* Unknown values of this key keep Original without losing graphics. */
+        static const char key[]="aves=", value[]="improved";
+        for (size_t i=0;i<sizeof key-1;i++) if (fgetc(file)!=key[i]) return false;
+        size_t used=0;
+        bool match=true;
+        int ch;
+        while ((ch=fgetc(file))!='\n' && ch!=EOF) {
+            if (used>=sizeof value-1 || ch!=value[used]) match=false;
+            else ++used;
+        }
+        *saves=match && used==sizeof value-1 && ch=='\n';
+        lead=fgetc(file);
+    }
+    if (lead=='r') {
+        char mode[24];
+        if (!fgets(mode,sizeof mode,file) || strcmp(mode,"eserve=improved\n")) return false;
+        *companions=true;
+        lead=fgetc(file);
+    }
+    if (lead=='t') {
+        char mode[24];
+        if (!fgets(mode,sizeof mode,file) || strcmp(mode,"hief=expanded\n")) return false;
+        *thief=true;
+        lead=fgetc(file);
+    }
+    if (lead=='w') {
+        char mode[24];
+        if (!fgets(mode,sizeof mode,file)) return false;
+        if (!strcmp(mode,"arrior=expanded\n")) *warrior=WARRIOR_EXPANDED;
+        else if (!strcmp(mode,"arrior=revised\n")) *warrior=WARRIOR_REVISED;
+        else return false;
+        lead=fgetc(file);
+    }
+    if (lead=='e') {
+        char mode[24];
+        if (!fgets(mode,sizeof mode,file) || strcmp(mode,"quipment=improved\n")) return false;
+        *equipment=true;
+        lead=fgetc(file);
+    }
+    if (lead=='l') {
+        char mode[32];
+        if (!fgets(mode,sizeof mode,file) || strncmp(mode,"ockpicking=",11) || !strchr(mode,'\n')) return false;
+        *locks=!strcmp(mode,"ockpicking=improved\n");
+    } else if (lead!=EOF && ungetc(lead,file)==EOF) return false;
     /* The seventh legacy digit belonged to text. Never interpret it as
        an enabled model. The model/sky pair optionally precedes the renderer. */
     enum { LEGACY = 17, EXTENDED = 19, RENDERER = 20, OUTDOORS = 24, ROOFS = 25, AIR = 27, GOTHIC = 28, DETAIL = 29 };
@@ -367,7 +470,7 @@ static bool read_audio_defaults(FILE *file, AudioDefaults *out, GraphicsSettings
             continue;
         }
         unsigned digit = (unsigned)(record[9+i+(i>=FX_MODELS)]-'0');
-        /* Import the M009A GPU Forest choice as accelerated presentation
+        /* Import the legacy GPU Forest choice as accelerated presentation
            in builds without that experimental renderer. */
         if (i == FX_RENDERER && digit == 2) digit = graphics_max(i);
         if (digit > graphics_max(i)) return false;
@@ -376,15 +479,30 @@ static bool read_audio_defaults(FILE *file, AudioDefaults *out, GraphicsSettings
     return true;
 }
 
-static bool write_audio_defaults(FILE *file, AudioDefaults audio, GraphicsSettings graphics) {
+static bool write_audio_defaults(FILE *file, AudioDefaults audio, GraphicsSettings graphics, bool party_identify, bool plane,
+                                 bool archery, bool weapons, bool pursuit, bool ascending, bool multiclass, bool saves, bool companions, bool thief, WarriorMode warrior, bool equipment, bool locks) {
     bool any = false;
     for (unsigned i = 0; i < FX_COUNT; ++i) {
         if (graphics.value[i] > graphics_max(i)) return false;
         any |= graphics.value[i] != 0;
     }
-    if (!audio.present) return !any;
+    if (!audio.present) return !any && !party_identify && !plane && !archery && !weapons && !pursuit && !ascending && !multiclass && !saves && !companions && !thief && !warrior && !equipment && !locks;
     if (audio.music > 100 || audio.effects > 100 ||
         fprintf(file, "audio=%03u,%03u,%d%d\n", audio.music, audio.effects, audio.mute_music, audio.mute_effects) != 17) return false;
+    if (party_identify && fputs("identify=party\n",file)<0) return false;
+    if (plane && fputs("plane=improved\n",file)<0) return false;
+    if (archery && fputs("archery=improved\n",file)<0) return false;
+    if (weapons && fputs("weapons=improved\n",file)<0) return false;
+    if (pursuit && fputs("hunt=improved\n",file)<0) return false;
+    if (ascending && fputs("class=ascending\n",file)<0) return false;
+    if (multiclass && fputs("multiclass=improved\n",file)<0) return false;
+    if (saves && fputs("saves=improved\n",file)<0) return false;
+    if (companions && fputs("reserve=improved\n",file)<0) return false;
+    if (thief && fputs("thief=expanded\n",file)<0) return false;
+    if (warrior>WARRIOR_REVISED) return false;
+    if (warrior && fputs(warrior==WARRIOR_REVISED ? "warrior=revised\n" : "warrior=expanded\n",file)<0) return false;
+    if (equipment && fputs("equipment=improved\n",file)<0) return false;
+    if (locks && fputs("lockpicking=improved\n",file)<0) return false;
     if (!any) return true;
     if (fputs("graphics=", file) < 0) return false;
     for (unsigned i = 0; i < FX_MODELS; ++i)
@@ -413,19 +531,44 @@ ExperienceProfile defaults_read(const char *settings, const char *original, Audi
 
 ExperienceProfile preferences_read(const char *settings, const char *original, AudioDefaults *audio,
                        GraphicsSettings *graphics) {
+    SetupPreferences prefs={0};
+    ExperienceProfile profile=player_preferences_read(settings,original,&prefs);
+    if (audio) *audio=prefs.audio;
+    if (graphics) *graphics=prefs.graphics;
+    return profile;
+}
+
+ExperienceProfile player_preferences_read(const char *settings,const char *original,SetupPreferences *prefs) {
     char path[SAVE_PATH_SIZE];
     if (!profile_path(settings, original, false, path) || file_status(path) != SAVE_OCCUPIED)
         return PROFILE_ENHANCED;
     FILE *file = open_read(path);
     if (!file) return PROFILE_ENHANCED;
     char line[16];
+    bool identify=false,plane=false,archery=false,weapons=false,pursuit=false,ascending=false,multiclass=false,saves=false,companions=false,thief=false,equipment=false,locks=false;
+    WarriorMode warrior=WARRIOR_ORIGINAL;
     GraphicsSettings effects = {0};
     AudioDefaults value = {0};
     bool ok = fgets(line, sizeof(line), file) && (!strcmp(line, "classic\n") || !strcmp(line, "enhanced\n"))
-        && read_audio_defaults(file, &value, &effects);
+        && read_audio_defaults(file, &value, &effects, &identify, &plane, &archery, &weapons, &pursuit, &ascending, &multiclass, &saves, &companions, &thief, &warrior, &equipment, &locks);
     if (fclose(file)) ok = false;
-    if (ok && audio) *audio = value;
-    if (ok && graphics) *graphics = effects;
+    if (ok) {
+        prefs->audio=value;
+        prefs->graphics=effects;
+        prefs->party_identify=identify;
+        prefs->improved_plane=plane;
+        prefs->improved_archery=archery;
+        prefs->improved_weapons=weapons;
+        prefs->improved_pursuit=pursuit;
+        prefs->ascending_ac=ascending;
+        prefs->improved_multiclass=multiclass;
+        prefs->improved_saves=saves;
+        prefs->improved_companions=companions;
+        prefs->expanded_thief=thief;
+        prefs->improved_lockpicking=locks;
+        prefs->expanded_warrior=warrior;
+        prefs->improved_equipment=equipment;
+    }
     return ok && line[0] == 'c' ? PROFILE_CLASSIC : PROFILE_ENHANCED;
 }
 
@@ -443,6 +586,12 @@ bool defaults_write(const char *settings, const char *original, ExperienceProfil
 
 bool preferences_write(const char *settings, const char *original, ExperienceProfile profile, AudioDefaults audio,
                        GraphicsSettings graphics) {
+    SetupPreferences prefs={.profile=profile,.audio=audio,.graphics=graphics};
+    return player_preferences_write(settings,original,&prefs);
+}
+
+bool player_preferences_write(const char *settings,const char *original,const SetupPreferences *prefs) {
+    ExperienceProfile profile=prefs->profile;
     char path[SAVE_PATH_SIZE], temporary[SAVE_PATH_SIZE];
     if (!profile_path(settings, original, true, path)) return false;
     SaveResult status = file_status(path);
@@ -450,7 +599,8 @@ bool preferences_write(const char *settings, const char *original, ExperiencePro
     FILE *file = open_temp(path, temporary);
     if (!file) return false;
     const char *value = profile == PROFILE_CLASSIC ? "classic\n" : "enhanced\n";
-    bool ok = fputs(value, file) >= 0 && write_audio_defaults(file, audio, graphics);
+    bool ok = fputs(value, file) >= 0 && write_audio_defaults(file, prefs->audio, prefs->graphics, prefs->party_identify, prefs->improved_plane,
+                                prefs->improved_archery, prefs->improved_weapons, prefs->improved_pursuit, prefs->ascending_ac, prefs->improved_multiclass, prefs->improved_saves, prefs->improved_companions, prefs->expanded_thief, prefs->expanded_warrior, prefs->improved_equipment, prefs->improved_lockpicking);
     if (fflush(file)) ok = false;
     if (fclose(file)) ok = false;
     if (ok) ok = publish(temporary, path, true) == SAVE_OK;
@@ -507,7 +657,8 @@ bool setup_preferences_read(const char *settings, SetupPreferences *out) {
         ok = backend < sizeof(setup_music)/sizeof(*setup_music);
         if (ok) value.backend = (MusicBackend)backend;
     }
-    ok = ok && *value.paths[SETUP_GAME] && read_audio_defaults(file, &value.audio, &value.graphics);
+    ok = ok && *value.paths[SETUP_GAME] && read_audio_defaults(file, &value.audio, &value.graphics, &value.party_identify, &value.improved_plane,
+                                &value.improved_archery, &value.improved_weapons, &value.improved_pursuit, &value.ascending_ac, &value.improved_multiclass, &value.improved_saves, &value.improved_companions, &value.expanded_thief, &value.expanded_warrior, &value.improved_equipment, &value.improved_lockpicking);
     if (fclose(file)) ok = false;
     if (ok) *out = value;
     return ok;
@@ -536,7 +687,8 @@ bool setup_preferences_write(const char *settings, const SetupPreferences *prefs
     if (ok)
         ok = fprintf(file, "profile=%s\nmusic=%s\n",
                      prefs->profile == PROFILE_CLASSIC ? "classic" : "enhanced",
-                     setup_music[prefs->backend]) >= 0 && write_audio_defaults(file, prefs->audio, prefs->graphics);
+                     setup_music[prefs->backend]) >= 0 && write_audio_defaults(file, prefs->audio, prefs->graphics, prefs->party_identify, prefs->improved_plane,
+                                prefs->improved_archery, prefs->improved_weapons, prefs->improved_pursuit, prefs->ascending_ac, prefs->improved_multiclass, prefs->improved_saves, prefs->improved_companions, prefs->expanded_thief, prefs->expanded_warrior, prefs->improved_equipment, prefs->improved_lockpicking);
     if (fflush(file)) ok = false;
     if (fclose(file)) ok = false;
     if (ok) ok = publish(temporary, path, true) == SAVE_OK;
@@ -669,6 +821,14 @@ static unsigned combat_format(const SaveCodec *codec) {
 }
 
 static void member_fields(SaveCodec *codec, CampaignMember *member) {
+    if (codec->version==SAVE_DRUID_V1) {
+        UNSIGNED(member->form,1);
+        UNSIGNED(member->spent_forms,1);
+    }
+    if (codec->version==SAVE_BARD_V1 || codec->version==SAVE_DRUID_V1) {
+        UNSIGNED(member->verse_until,8);
+        UNSIGNED(member->verse_ready,8);
+    }
     ARRAY(member->name);
     SIGNED(member->hp); SIGNED(member->max_hp); SIGNED(member->portrait_offset);
     ARRAY(member->attributes); ARRAY(member->base_attributes);
@@ -720,6 +880,14 @@ static void member_fields(SaveCodec *codec, CampaignMember *member) {
         UNSIGNED(member->strength_loss,1);
         UNSIGNED(member->strength_recovery,8);
     }
+    if (combat_format(codec)>=SAVE_FORMAT_WARD) {
+        UNSIGNED(member->plane_until,8);
+        FLAG(member->plane_spent);
+    }
+    if (combat_format(codec)>=SAVE_FORMAT_THAC0) {
+        UNSIGNED(member->retained_thac0,1);
+        if (member->retained_thac0>21) codec->failed=true;
+    } else if (codec->reading) member->retained_thac0=0;
     UNSIGNED(member->spell_armor, 2); UNSIGNED(member->blur_until, 8);
     SIGNED(member->base_armor_class); UNSIGNED(member->identified, 4);
     for (unsigned i = 0; i < CAMPAIGN_SLOTS; ++i) {
@@ -731,6 +899,7 @@ static void member_fields(SaveCodec *codec, CampaignMember *member) {
 
 static void campaign_fields(SaveCodec *codec, Campaign *campaign) {
     if (codec->reading) campaign->active = true;
+    if (codec->version>=SAVE_FORMAT_WARD) FLAG(campaign->strahd_wrath_awakened);
     FLAG(campaign->arrived); UNSIGNED(campaign->random, 4);
     ARRAY(campaign->original_flags); SIGNED(campaign->assassin_hp);
     UNSIGNED(campaign->combat_tick, 8); UNSIGNED(campaign->spell_ready, 8);
@@ -1025,6 +1194,10 @@ static bool potion_active(const CampaignMember *pc) {
 }
 
 static bool member_valid(const GameData *game, const CampaignMember *member, uint64_t tick) {
+    if (!druid(member) && (member->form || member->spent_forms)) return false;
+    if (!bard(member) && (member->verse_until || member->verse_ready)) return false;
+    if ((member->plane_spent && !member->plane_until) || (member->plane_until &&
+        (!member->negative_plane || member->plane_until<=tick || member->plane_until-tick>PLANE_TICKS))) return false;
     if (!!member->strength_loss!=!!member->strength_recovery || member->strength_loss>25 ||
         (member->strength_loss && (member->strength_recovery<=tick || member->strength_recovery-tick>86400)))
         return false;
@@ -1071,6 +1244,8 @@ static bool member_valid(const GameData *game, const CampaignMember *member, uin
             if (id != 255 || member->experience[i]) return false;
             end = true;
         } else {
+            if (id==DRUID_ID && !i && game->druid_mode && druid(member) && level<=DRUID_CAP) continue;
+            if (id==BARD_ID && i==0 && game->bard_mode && bard(member) && level<=20) continue;
             if (end || id >= 6 || level > 20 || (classes & (1u << id))) return false;
             classes |= 1u << id;
         }
@@ -1099,7 +1274,7 @@ static bool companion_valid(const GameData *game, const Campaign *campaign,
         || memcmp(member->classes, original.classes, sizeof(member->classes))) return false;
     if (!departed) return true;
     if (campaign->waiting_mask & (1u<<id))
-        return id!=2 && id!=8 && member->hp>0 && !campaign_flag(campaign,15+id);
+        return id!=8 && member->hp>0 && !campaign_flag(campaign,15+id);
     if (member->strength_loss || member->shield_until || member->scales_until || member->stoneskin || divine_active(&member->divine) || hands_active(member) || senses_active(member)) return false;
     if (potion_active(member) || member->identified || member->spell_armor || member->blur_until || member->haste_until) return false;
     for (unsigned hand = 0; hand < PARTY_HANDS; ++hand)
@@ -1131,8 +1306,11 @@ static bool companions_valid(const GameData *game, const Campaign *campaign) {
         if ((active & bit) && (campaign_flag(campaign,15+id)
             || (decline && campaign_flag(campaign,decline)))) return false;
         if (id == 2 && ((active | campaign->departed_mask) & bit)) {
+            /* Only Classic's permanent replacement sets Mischa's flag 17.
+               A living tavern guest keeps his equipment and can return. */
+            bool permanent = (campaign->departed_mask & bit) && !(campaign->waiting_mask & bit);
             if (!campaign_flag(campaign,48) || !campaign_flag(campaign,65)
-                || campaign_flag(campaign,17) != ((campaign->departed_mask & bit) != 0)) return false;
+                || campaign_flag(campaign,17) != permanent) return false;
         }
         if (!(campaign->departed_mask & bit)) continue;
         const CampaignMember *member = &campaign->departed[id];
@@ -1161,7 +1339,7 @@ static bool actor_valid(NpcActor *actor, const GameData *game, const GdPlacement
                               : actor->x_fixed != record->x_fixed || actor->y_fixed != record->y_fixed))
         return false;
     actor->def = original.def;
-    /* Pre-M007D saves have the untouched noncombatant row. A dead
+    /* Older saves have the untouched noncombatant row. A dead
        hostile is distinct. Migrate only the exact old shape and use a
        separate deterministic roll so a reload cannot advance combat RNG. */
     unsigned type=record->type_id;
@@ -1359,6 +1537,21 @@ static bool note_explored(const Exploration *history, const ChartNote *n) {
 static bool validate(SavedAdventure *state, GameData *game, unsigned version) {
     unsigned levels = game->levels.count;
     const Campaign *campaign = &state->campaign;
+    bool nature=version==SAVE_DRUID_V1;
+    if (nature!=druid_party(campaign) || (nature && (!game->druid_mode || game->game_id!=GD_STRAHD))) return false;
+    bool extended=version==SAVE_BARD_V1;
+    if (extended!=(!nature && bard_party(campaign)) || (extended && (!game->bard_mode || game->game_id!=GD_STRAHD))) return false;
+    unsigned singers=0;
+    for (unsigned i=0;i<campaign_size(campaign);i++) {
+        const CampaignMember *pc=campaign->party+i;
+        if (druid(pc) && (campaign->companion[i] || !druid_save_valid(game,pc))) return false;
+        if (!bard(pc)) continue;
+        if (campaign->companion[i] || !bard_save_valid(game,pc)) return false;
+        if (pc->verse_until && (++singers>1 || !campaign_participates(pc) || pc->verse_until<=campaign->combat_tick ||
+            pc->verse_until-campaign->combat_tick>VERSE_DURATION ||
+            pc->verse_ready!=pc->verse_until+VERSE_COOLDOWN-VERSE_DURATION)) return false;
+        if (pc->verse_ready && (pc->verse_ready<=campaign->combat_tick || pc->verse_ready-campaign->combat_tick>VERSE_COOLDOWN)) return false;
+    }
     if (campaign->cursor_item > INT16_MAX+1u
         || (campaign->cursor_item && (!item_valid(game, (int)campaign->cursor_item-1)
                                      || !campaign_item_movable((int)campaign->cursor_item-1)))
@@ -1456,7 +1649,7 @@ static SaveResult read_payload(const char *directory, unsigned slot, SaveCodec *
     if (fread(header, 1, sizeof(header), file) == sizeof(header) && !memcmp(header, signature, sizeof(signature))) {
         size_t length = (size_t)little_endian(header+12, 4, 0, true);
         codec->version = (unsigned)little_endian(header+8, 4, 0, true);
-        if (codec->version < SAVE_FORMAT || codec->version > SAVE_FORMAT_DRAIN) result = SAVE_VERSION;
+        if (codec->version < SAVE_FORMAT || (codec->version > SAVE_FORMAT_THAC0 && codec->version!=SAVE_BARD_V1 && codec->version!=SAVE_DRUID_V1)) result = SAVE_VERSION;
         else if (length && length <= MAX_PAYLOAD) {
             codec->bytes = malloc(length);
             if (!codec->bytes) result = SAVE_MEMORY;
@@ -1550,7 +1743,9 @@ SaveResult save_read_book(const char *directory,unsigned slot,GameData *game,Sav
     SaveResult result = read_payload(directory, slot, &codec, &fingerprint);
     if (result != SAVE_OK) return result;
     SavedAdventure state = {0};
-    if (game_fingerprint(game) != fingerprint) result = SAVE_DATA;
+    if (codec.version==SAVE_DRUID_V1 && (!game->druid_mode || game->game_id!=GD_STRAHD)) result=SAVE_BARD;
+    else if (codec.version==SAVE_BARD_V1 && (!game->bard_mode || game->game_id!=GD_STRAHD)) result=SAVE_BARD;
+    else if (game_fingerprint(game) != fingerprint) result = SAVE_DATA;
     else if (!decode_payload(codec,game->levels.count,&state) || !validate(&state,game,codec.version))
         result=SAVE_INVALID;
     if (book && result==SAVE_OK) book_load(book,directory,slot,codec);
@@ -1613,9 +1808,18 @@ SaveResult save_write(const char *directory, unsigned slot, bool overwrite, Game
     /* Use the older encoding whenever the new state is absent. */
     for (unsigned i=0;i<PARTY_CAPACITY+PARTY_TEMPLATES;i++) {
         const CampaignMember *pc=i<PARTY_CAPACITY ? state->campaign.party+i : state->campaign.departed+(i-PARTY_CAPACITY);
-        if (pc->strength_loss || pc->strength_recovery) version=SAVE_FORMAT_DRAIN;
+        if (pc->retained_thac0) { version=SAVE_FORMAT_THAC0; break; }
+        if (state->campaign.strahd_wrath_awakened || pc->plane_until) version=SAVE_FORMAT_WARD;
+        if (version<SAVE_FORMAT_DRAIN && (pc->strength_loss || pc->strength_recovery)) version=SAVE_FORMAT_DRAIN;
     }
     if (state->world.count>MAX_DOORS || (state->world.count && !state->world.doors)) return SAVE_INVALID;
+    if (druid_party(&state->campaign)) {
+        if (!game->druid_mode || game->game_id!=GD_STRAHD) return SAVE_BARD;
+        version=SAVE_DRUID_V1;
+    } else if (bard_party(&state->campaign)) {
+        if (!game->bard_mode || game->game_id!=GD_STRAHD) return SAVE_BARD;
+        version=SAVE_BARD_V1;
+    }
     SaveCodec codec = {.bytes = malloc(MAX_PAYLOAD), .size = MAX_PAYLOAD, .version = version};
     if (!codec.bytes) return SAVE_MEMORY;
     adventure_fields(&codec, state, game->levels.count);

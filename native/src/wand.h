@@ -27,6 +27,7 @@ static void spend_wand(App *a,unsigned member,unsigned slot) {
     CampaignMember *pc=a->campaign.party+member;
     const uint8_t *d=campaign_item(&a->game,pc->inventory[slot]);
     if (++a->campaign.wand_spent[d[49]-1]==12) campaign_set_item(pc,slot,-1,false);
+    pc->verse_until=0;
     pc->hand_ready[slot-HAND_RIGHT]=a->campaign.combat_tick+18;
 }
 

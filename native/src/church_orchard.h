@@ -11,9 +11,12 @@ static void dry_limb(RoofFrame *r,const SceneCamera *c,RoofVertex a,RoofVertex b
     }
 }
 
-static void dry_tree(RoofFrame *r,const SceneCamera *c,float x,float y,float height,int seed) {
+static void dry_tree(RoofFrame *r,const SceneCamera *c,float x,float y,float height,int seed,int outward) {
     float dx=x-c->x,dy=y-c->y;
     if (dx*r->dx+dy*r->dy< -3 || fabsf(dx*r->dy-dy*r->dx)>2*(dx*r->dx+dy*r->dy)+8) return;
+    /* Four stock trunk anchors sit just inside vault walls. Keep their
+       roots within player clearance and branch out beyond the eaves. */
+    if (outward) x=roundf(x)+outward*.21f;
     RoofVertex base={x,y,0,0,0};
     /* Six continuous tapered sides at the three monumental perimeter
        trees. Share each end ring and keep it in front of the wall. */
@@ -23,6 +26,10 @@ static void dry_tree(RoofFrame *r,const SceneCamera *c,float x,float y,float hei
         RoofVertex next={x+((int)key-128)*.0028f,y+((int)sky_hash(i,seed)-128)*.0024f,
                          (i+1)*height/7,0,0};
         float w=.035f+(7-i)*.024f;
+        if (outward) {
+            w*=.62f;
+            next.x=x+outward*(fminf(.30f,.11f*i)+fabsf(next.x-x)*.35f);
+        }
         if (old) {
             if (x>78) next.x=fminf(next.x,78.90f);
             if (y>62) next.y=fminf(next.y,62.89f);
@@ -47,10 +54,13 @@ static void dry_tree(RoofFrame *r,const SceneCamera *c,float x,float y,float hei
                 float len=(.43f+.0013f*key)*(1-.11f*(i-2));
                 RoofVertex q=p;
                 q.x+=vx*len; q.y+=vy*len;
+                if (outward && q.z<4 && (q.x-x)*outward<.15f)
+                    q.x=x+outward*(.15f+fabsf(vx)*len);
                 q.z+=.08f+.0024f*sky_hash(t+seed,k+2*i);
                 dry_limb(r,c,p,q,.074f-.02f*t,.052f-.02f*t,0x393133);
                 RoofVertex twig=q;
                 twig.x+=vy*.31f; twig.y-=vx*.31f; twig.z+=.57f;
+                if (outward && q.z<4 && (twig.x-x)*outward<.15f) twig.x=x+outward*.15f;
                 dry_limb(r,c,q,twig,.026f,.004f,0x4c4039);
                 if (old && dx*dx+dy*dy<324 && t==1 && (i+k)%2==0) {
                     RoofVertex spur=twig;
@@ -77,13 +87,13 @@ static void neglected_ground(RoofFrame *r,const SceneCamera *c,const App *a) {
         if (!graves) {
             x=SDL_clamp(x,1.14f,78.86f); y=SDL_clamp(y,1.14f,62.86f);
         }
-        dry_tree(r,c,x,y,trees[i][2],13+i*29);
+        dry_tree(r,c,x,y,trees[i][2],13+i*29,graves ? (i==6 || i==8 ? -1 : 1) : 0);
     }
     if (r->yard && a->soil->orchard==3 && !graves) {
         /* Beyond the road, clear of the two reciprocal transfers. */
-        dry_tree(r,c,67.5f,62.93f,8.35f,193);
-        dry_tree(r,c,78.93f,35.8f,7.7f,75);
-        dry_tree(r,c,7.5f,1.08f,8.2f,138);
+        dry_tree(r,c,67.5f,62.93f,8.35f,193,0);
+        dry_tree(r,c,78.93f,35.8f,7.7f,75,0);
+        dry_tree(r,c,7.5f,1.08f,8.2f,138,0);
     }
     if (!graves) {
         /* Thorn growth follows the sheltered wall, clear of the doorway. */

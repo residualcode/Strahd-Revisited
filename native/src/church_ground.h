@@ -40,8 +40,11 @@ static void church_clearance(ChurchGround *g,const App *a,const SceneCamera *c) 
             memset(g->clear,0,sizeof g->clear);
             return;
         }
+        /* Bound side/depth over the whole square. A positive maximum
+           occurs at the NEAR depth, a negative one at the far depth.
+           Underestimating the right edge skips real wall hits on tilt. */
         double left=(side-radius)/(side<radius ? lo : hi);
-        double right=(side+radius)/(side> -radius ? hi : lo);
+        double right=(side+radius)/(side> -radius ? lo : hi);
         int start=(int)fmax(0,127+64*left),end=(int)fmin(255,129+64*right);
         for (int i=start;i<=end;i++) if (lo<g->clear[i]) g->clear[i]=(float)(lo-.0001);
     }

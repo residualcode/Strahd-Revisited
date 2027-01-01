@@ -1,3 +1,9 @@
+#ifndef _WIN32
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "unified.h"
 #include "men_ui.h"
 #include "stone.h"
@@ -36,26 +42,37 @@ static bool child(char out[SAVE_PATH_SIZE], const char *root, const char *name) 
     return length > 0 && length < SAVE_PATH_SIZE;
 }
 
+#include "upgrade.h"
+
+static bool bank_dir(const char *path) {
+    return path_kind(path)==2 || (path_kind(path)==0 && claim(path));
+}
+
 static bool prepare(GameSetup *games, const char *root) {
     for (unsigned i = 0; i < SDL_arraysize(names); ++i) {
         char dir[SAVE_PATH_SIZE];
         SetupPreferences *p = &games->prefs[i];
         if (!child(dir,root,names[i]) || !child(games->settings[i],dir,"Settings")
             || !child(games->saves[i],dir,"Saves")
-            || !SDL_CreateDirectory(games->settings[i]) || !SDL_CreateDirectory(games->saves[i]))
+            || !bank_dir(dir) || !bank_dir(games->settings[i]) || !bank_dir(games->saves[i]))
             return false;
         if (!setup_preferences_read(games->settings[i],p)) {
             p->profile = PROFILE_CLASSIC;
             if (!child(p->paths[SETUP_GAME],dir,"game-data")) return false;
         }
     }
+    char exp[SAVE_PATH_SIZE];
+    if (!child(exp,root,"old-ways") || !bank_dir(exp)
+        || !child(games->experimental_settings,exp,"Settings") || !bank_dir(games->experimental_settings)
+        || !child(games->experimental_saves,exp,"Saves") || !bank_dir(games->experimental_saves)) return false;
+    games->initialized=setup_preferences_read(games->experimental_settings,&games->experimental);
     return true;
 }
 
 /* Keep module-specific replay arguments intact. Each module owns SDL until exit. */
 static int launch(GameSetup *games, int argc, char **argv, bool interactive) {
     GdGameId id = games->selected;
-    SetupPreferences *p = &games->prefs[id];
+    SetupPreferences *p = games->old_ways ? &games->experimental : &games->prefs[id];
     char save[SAVE_PATH_SIZE], settings[SAVE_PATH_SIZE];
     bool enhanced = interactive && p->profile == PROFILE_ENHANCED;
     for (int i = 1; i < argc; ++i)
@@ -70,9 +87,9 @@ static int launch(GameSetup *games, int argc, char **argv, bool interactive) {
     args[n++] = argv[0];
     if (id == GD_STRAHD) {
         args[n++] = "--settings-dir";
-        args[n++] = games->settings[id];
+        args[n++] = games->old_ways ? games->experimental_settings : games->settings[id];
         args[n++] = "--save-dir";
-        args[n++] = games->saves[id];
+        args[n++] = games->old_ways ? games->experimental_saves : games->saves[id];
         if (!interactive) {
             args[n++] = "--game-dir";
             args[n++] = p->paths[SETUP_GAME];
@@ -91,7 +108,7 @@ static int launch(GameSetup *games, int argc, char **argv, bool interactive) {
     for (int i = 1; i < argc; ++i) args[n++] = argv[i];
     int status;
     switch (id) {
-    case GD_STRAHD: status = strahd_main(n,args,interactive ? p : NULL); break;
+    case GD_STRAHD: status = strahd_main(n,args,(interactive || games->old_ways) ? p : NULL); break;
     case GD_STONE: status = stone_main(n,args,settings); break;
     case GD_MENZOBERRANZAN: status = men_main(n,args,settings); break;
     default: status = 2;
@@ -101,12 +118,17 @@ static int launch(GameSetup *games, int argc, char **argv, bool interactive) {
 }
 
 static int run_engine(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1],"--version")) {
+        puts("MistEngine v0.3.0-beta.2 - Kingdoms in the Mist");
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1],"--help")) {
-        puts("MistEngine 0.3.0-beta.1 RC4\n"
+        puts("MistEngine v0.3.0-beta.2 - Kingdoms in the Mist\n"
              "Run without arguments or with --setup to choose a game.\n"
              "Use --game strahd, --game stone or --game men before game options.\n"
              "Put --diagnostics first to include Munt rhythm diagnostics on stderr.\n"
-             "Strahd options follow.");
+             "Choose The Old Ways in Setup or use --game strahd --old-ways.");
+        return 0;
     }
     const char *root = NULL;
     if (argc >= 3 && !strcmp(argv[1],"--engine-root")) {
@@ -118,9 +140,8 @@ static int run_engine(int argc, char **argv) {
     GameSetup games = {.validate = validate_game};
     if (!interactive) {
         if (strcmp(argv[1],"--game")) {
-            /* Existing Strahd command-line tools pass their own paths. */
-            if (root) return 2;
-            return strahd_main(argc,argv,NULL);
+            fprintf(stderr,"Use Setup or specify --game first.\n");
+            return 2;
         }
         unsigned i = 0;
         while (argc >= 3 && i < SDL_arraysize(names) && strcmp(names[i],argv[2])) ++i;
@@ -133,10 +154,14 @@ static int run_engine(int argc, char **argv) {
         argv += 2;
     }
     char *defaults = root ? NULL : SDL_GetPrefPath("MistEngine","0.3");
-    bool ready = (root || defaults) && prepare(&games,root ? root : defaults);
+    char working[SAVE_PATH_SIZE];
+    bool ready = (root || defaults) && upgrade(root ? root : defaults,working) && prepare(&games,working);
     SDL_free(defaults);
     if (!ready) {
-        fprintf(stderr,"Cannot prepare MistEngine settings and saves. %s\n",SDL_GetError());
+        const char *warning="Could not verify the Beta 2 backup or open storage. Play cancelled. "
+            "Close other copies, check free space and write access, and preserve any Beta2.partial folder. See UPGRADING.md.";
+        fprintf(stderr,"%s\n",warning);
+        if (interactive) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"MistEngine",warning,NULL);
         return 1;
     }
     if (interactive) {
@@ -147,6 +172,18 @@ static int run_engine(int argc, char **argv) {
             return result == SETUP_CANCEL ? 0 : 1;
         }
         argc = 1;
+    }
+    if (!interactive && games.selected==GD_STRAHD && argc>=2 && !strcmp(argv[1],"--old-ways")) {
+        if (!games.initialized) games.experimental=games.prefs[GD_STRAHD];
+        games.old_ways=games.experimental.old_ways=true;
+        games.experimental.profile=PROFILE_ENHANCED;
+        --argc;
+        ++argv;
+    }
+    for (int i=1;i<argc;++i) {
+        if (!strcmp(argv[i],"--save-dir") || !strcmp(argv[i],"--settings-dir") ||
+            !strcmp(argv[i],"--save") || !strcmp(argv[i],"--settings") ||
+            (games.old_ways && (!strcmp(argv[i],"--classic") || !strcmp(argv[i],"--setup")))) return 2;
     }
     return launch(&games,argc,argv,interactive);
 }

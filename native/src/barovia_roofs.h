@@ -143,7 +143,7 @@ static void village_properties(WoodlandCache *c) {
     }
 }
 
-enum RoofMaterial { TILE, PLASTER, EAVE, BRICK, LOFT, TOWER, METAL, ASHLAR, NAVE, ROSE, MARKER, CAMPANILE, GALLERY, FIRED_CLAY, PEDIMENT, VAULT, PALL, BIER, CRYPT, BARK, RINGER };
+enum RoofMaterial { TILE, PLASTER, EAVE, BRICK, LOFT, TOWER, METAL, ASHLAR, NAVE, ROSE, MARKER, CAMPANILE, GALLERY, FIRED_CLAY, PEDIMENT, VAULT, PALL, BIER, CRYPT, BARK, RINGER, LUNA };
 typedef struct {
     RoofVertex p[5];
     int count, first, end;
@@ -158,7 +158,7 @@ typedef struct {
     unsigned detail;
     float bay_scale;
     unsigned blank;
-    bool mansion, cabin;
+    bool mansion, cabin, duchy;
     float glint, gaze[3];
 } RoofFace;
 
@@ -216,7 +216,7 @@ typedef struct {
     int facing;
 } RoofBird;
 
-enum { ROOF_FACE_CAPACITY=(SDL_arraysize(village_wings)+SDL_arraysize(outskirts)+SDL_arraysize(back_row))*11
+enum { ROOF_FACE_CAPACITY=54+(SDL_arraysize(village_wings)+SDL_arraysize(outskirts)+SDL_arraysize(back_row))*11
                    +(SDL_arraysize(lofts)+SDL_arraysize(outskirts)+SDL_arraysize(upper_bays)+SDL_arraysize(back_row))*5 };
 typedef struct RoofFrame {
     /* Four pitches, five eave faces, at most two chimney sides. */
@@ -514,7 +514,7 @@ static RoofFrame *prepare_roofs(App *a,const SceneCamera *c,unsigned dusk,const 
     }
     if (r->forgotten) neglected_ground(r,c,a);
     if (a->level==8) {
-        cemetery_roofs(r,c);
+        cemetery_roofs(r,c,WALL_HEIGHT+upper_wall(a,0x200));
         if (r->yard) forgotten_cross(r,c);
         return r;
     }
@@ -597,6 +597,7 @@ static RoofFrame *prepare_roofs(App *a,const SceneCamera *c,unsigned dusk,const 
         face.gothic=cabin ? 1 : gothic;
         face.detail=detail;
         face.mansion=detail && i==4;
+        face.duchy=detail==2 && i>=1 && i<=4;
         bool neglected=detail && wing_finish(i)==VD_WORN;
         face.boarded=neglected || (gothic==2 && wing.x==24 && wing.y==86);
         face.repaired=gothic==2 && wing.x==34 && wing.y==53;
@@ -674,7 +675,34 @@ static RoofFrame *prepare_roofs(App *a,const SceneCamera *c,unsigned dusk,const 
             face.eyes=!detail && hip && half>=4 && (style&8) ? half*.29f : 0;
             face.material=hip?TILE:PLASTER;
             RoofVertex apex=RP(tip,0,peak,0,rise);
-            roof_face(r,c,face,RP(end,-half,base,-half,0),RP(end,half,base,half,0),apex,apex);
+            if (face.duchy && face.mansion && sign==1) {
+                /* Eleven brick steps on the existing outer gable plane.
+                   Each overlaps the pitch along the entire top edge. */
+                for (int bay=-5;bay<=5;bay++) {
+                    float l=(bay-.5f)*half/5.5f,h=(bay+.5f)*half/5.5f;
+                    float top=rise*(1-fmaxf(0,abs(bay)-.5f)/5.5f)+.21f;
+                    roof_face(r,c,face,RP(end,l,base,l,0),RP(end,h,base,h,0),
+                            RP(end,h,base+top,h,top),RP(end,l,base+top,l,top));
+                    /* Solid copings, short returns and a rear skin against
+                       the tile slope. These faces stay inside the eave. */
+                    RoofFace back=face;
+                    float rear=end-.24f;
+                    back.material=BRICK;
+                    back.shade=.68f;
+                    float low=rise*(1-fmaxf(fabsf(l),fabsf(h))/half)-.03f;
+                    roof_face(r,c,back,RP(rear,l,base+low,l,low),RP(rear,h,base+low,h,low),
+                            RP(rear,h,base+top,h,top),RP(rear,l,base+top,l,top));
+                    for (int j=0;j<2;j++) {
+                        float pos=j ? h:l;
+                        float z0=rise*(1-fabsf(pos)/half)-.03f;
+                        roof_face(r,c,back,RP(rear,pos,base+z0,0,z0),RP(end,pos,base+z0,0,z0),
+                                RP(end,pos,base+top,0,top),RP(rear,pos,base+top,0,top));
+                    }
+                    back.shade=1.04f;
+                    roof_face(r,c,back,RP(rear,l,base+top,l,top),RP(rear,h,base+top,h,top),
+                            RP(end,h,base+top,h,top),RP(end,l,base+top,l,top));
+                }
+            } else roof_face(r,c,face,RP(end,-half,base,-half,0),RP(end,half,base,half,0),apex,apex);
             face.material=EAVE;
             roof_face(r,c,face,RP(-length,side,z,-length,0),RP(length,side,z,length,0),
                       RP(length,side,base,length,.1f),RP(-length,side,base,-length,.1f));
@@ -937,8 +965,29 @@ static uint32_t roof_surface(const RoofFrame *r,const RoofFace *f,float u,float 
             else if ((grain&63)==0) rgb=0x26262c;
             if (v<.08f) rgb=0x26232a;
         }
+        if (f->duchy) rgb=sky_mix(rgb,0xff983f2e,136);
         if (f->height-v<.07f) { rgb=0x392c2b; relief=1; }
     } else if (f->material==PLASTER) {
+        if (f->duchy && f->mansion) {
+            float by=fabsf(u)*5.5f/f->width;
+            int bay=(int)(by+.5f);
+            float top=f->height*(1-fmaxf(0,bay-.5f)/5.5f)+.21f;
+            float d=fabsf(by-bay), head=top-v;
+            int ix=(int)((u+8)*28),iy=(int)(v*42);
+            uint32_t col=duchy_course(ix,iy,(iy/6+(ix/16)*2)%9==2);
+            float arch=d+fmaxf(0,1.14f-head)*.56f;
+            if (head<.19f) col=head<.08f?0xffbe8968:0xff693029;
+            else if (head<.30f) col=0xff4b2824;
+            else if (arch<.39f && v>.51f) {
+                bool opening=bay<3 && head<2.8f;
+                col=arch>.34f?0xffd48458:arch>.28f?0xff502526:
+                    opening ? (d<.04f||iy%11<2?0xff593f34:0xff1a1920) :
+                    d<.04f ? 0xff8c4230 : 0xffd2b88e;
+                if (bay<3 && head>=2.8f && head<3.0f)col=0xff6d342b;
+                if (bay<=2 && v<.96f && v>.7f)col=0xff924834;
+            } else if (v<.34f) col=v<.17f?0xff5d3025:0xffd69965;
+            return roof_colour(col,light*f->shade);
+        }
         float edge=f->width*(1-v/f->height)-fabsf(u);
         float bay=f->width/3, post=fabsf(u)-roundf(fabsf(u)/bay)*bay;
         bool timber=edge<.14f || fabsf(post)<.049f || fabsf(v-.46f*f->height)<.045f ||
@@ -994,6 +1043,8 @@ static inline uint32_t roof_texel(const RoofFace *f,float u,float v,float light,
     return roof_surface(NULL,f,u,v,light,depth,0);
 }
 
+#include "peniscola_vault.h"
+
 static void roof_rows(const Environment *env,const SceneCamera *c,uint32_t *pixels,unsigned stride,
                       const SceneOccluder *walls,int first,int end) {
     const RoofFrame *r=env->roofs;
@@ -1003,8 +1054,8 @@ static void roof_rows(const Environment *env,const SceneCamera *c,uint32_t *pixe
         float forward=slope.forward;
         /* Behind the cabin even tall forest sprites must respect the roof.
            The level camera normally discards these rows after compositing. */
-        bool landmark=env->app->level==24 || env->church;
-        bool above=slope.rise>0 || env->church;
+        bool landmark=env->app->level==24 || env->church || env->luna;
+        bool above=slope.rise>0 || env->church || env->luna;
         bool skip=forward<=0 || (!above && !r->particles.visible);
         if (skip && (c->pitch || !landmark)) continue;
         float depths[VIEW_W];
@@ -1045,7 +1096,8 @@ static void roof_rows(const Environment *env,const SceneCamera *c,uint32_t *pixe
                     unsigned pair=env->light[SDL_min(lookup,SCENE_LIGHT_MAX)];
                     shade=SDL_min(8u,(pair>>(light_parity(c,x,y)?8:0))&255u);
                 }
-                uint32_t colour=r->stone ?
+                uint32_t colour=f->material==LUNA ?
+                    luna_voussoir(env->luna,f,p.u/p.z,p.v/p.z,d) : r->stone ?
                     roof_surface(r,f,p.u/p.z,p.v/p.z,r->light,d,shade) :
                     roof_texel(f,p.u/p.z,p.v/p.z,r->light,d);
                 if (!colour) continue; /* Open belfry */

@@ -186,6 +186,7 @@ void audio_clear(Audio *audio) {
 void audio_stop(Audio *audio) {
     record(audio,SOUND_STOP,0,(AudioRequest){0});
     audio->music_track = AUDIO_NO_TRACK;
+    audio->score_deadline = audio->score_remaining = audio->score_target = 0;
     audio->music_sequence = audio->music_fade = 0;
     audio->suspended = false;
     audio->gain = audio->tempo = 100;
@@ -257,17 +258,20 @@ void audio_mute_effects(Audio *audio, bool mute) {
     if (mute) { audio->bell.ticks=0; audio->bell.remaining=0; audio_clear(audio); audio->rain_gain=0; }
 }
 
-bool audio_select_sequence(Audio *audio, const GameData *game, unsigned track, unsigned index) {
+static bool start_score(Audio *audio, const GameData *game, unsigned track, unsigned index, bool environmental) {
+    audio->score_deadline = audio->score_remaining = audio->score_target = 0;
     if (!audio->enabled) return false;
-    if (audio->music_track == track && audio->music_sequence == index) {
+    if (!environmental && audio->music_track == track && audio->music_sequence == index) {
         record(audio,SOUND_RETAIN,0,(AudioRequest){0});
         return false;
     }
     audio->suspended = false;
     audio->gain = audio->tempo = 100;
     XmidiSequence sequence;
-    discard_queue(audio);
-    audio->music_fade = 0; /* CODE.2 requests a 2,500 ms rise for a new area sequence. */
+    /* Preserve the queued tail of an outgoing fade. Only the area
+       selector asks for an incoming rise. */
+    if (!environmental) discard_queue(audio);
+    audio->music_fade = environmental ? AUDIO_MUSIC_FADE : 0;
     if (audio->roland) {
         if (track < game->roland_music_offset
             && xmidi_load(game, track+game->roland_music_offset, index, &sequence, NULL)
@@ -301,6 +305,24 @@ bool audio_select_sequence(Audio *audio, const GameData *game, unsigned track, u
     return true;
 }
 
+bool audio_select_sequence(Audio *audio, const GameData *game, unsigned track, unsigned index) {
+    return start_score(audio,game,track,index,false);
+}
+
+/* C+28dcc waits on the driver after requesting a 2500 ms fall. Count
+   rendered source frames and bound a stalled device by a wall clock.
+   A silent device or a score that never reached the queue needs no wait. */
+bool audio_defer_score(Audio *audio, unsigned track) {
+    if (!audio->enabled || !audio->stream || !audio->needs_flush ||
+        audio->music_muted || !audio->music_volume || !music_playing(audio)) return false;
+    if (!audio->score_deadline) {
+        audio->score_remaining = AUDIO_MUSIC_FADE;
+        audio->score_deadline = SDL_GetTicksNS() + SDL_MS_TO_NS(3000);
+    }
+    audio->score_target = track;
+    return true;
+}
+
 bool audio_select_music(Audio *audio, const GameData *game, unsigned track) {
     return audio_select_sequence(audio, game, track, 1);
 }
@@ -321,6 +343,7 @@ void audio_controls(Audio *audio, unsigned gain, unsigned tempo) {
    sequence resumes its clock with a 2500 ms rise (C+28ae0). A single LA
    device cannot snapshot its synth, so that path restarts on return. */
 void audio_proximity(Audio *audio, const GameData *game, unsigned distance) {
+    if (audio->score_deadline) return;
     unsigned track = audio->music_track;
     if (!audio->enabled || track == AUDIO_NO_TRACK || distance > 15) return;
     unsigned previous = audio->music_sequence;
@@ -530,6 +553,10 @@ static size_t render_channels(Audio *audio, int16_t *pcm, size_t frames, bool st
     size_t produced = 0;
     while (produced < frames) {
         size_t count = frames-produced < AUDIO_CHUNK ? frames-produced : AUDIO_CHUNK;
+        if (audio->score_deadline && count > audio->score_remaining) {
+            count = audio->score_remaining;
+            if (!count) break;
+        }
         int16_t effect[AUDIO_CHUNK], music[AUDIO_CHUNK];
         size_t effects = audio_mix(audio, effect, count);
         size_t score = 0;
@@ -565,8 +592,12 @@ static size_t render_channels(Audio *audio, int16_t *pcm, size_t frames, bool st
             if (i < score) {
                 int wet = audio->music_muted ? 0 : music[i]*(int)audio->music_volume/100;
                 if (audio->gain != 100) wet = wet*(int)audio->gain/100;
-                if (audio->music_fade < AUDIO_MUSIC_FADE)
-                    wet = wet*(int)audio->music_fade++/AUDIO_MUSIC_FADE;
+                if (audio->music_fade < AUDIO_MUSIC_FADE) {
+                    wet = wet*(int)audio->music_fade/AUDIO_MUSIC_FADE;
+                    if (!audio->score_deadline) ++audio->music_fade;
+                }
+                if (audio->score_deadline)
+                    wet = wet*(int)audio->score_remaining--/AUDIO_MUSIC_FADE;
                 left = (3*left+wet)/4;
                 right = (3*right+wet)/4;
             }
@@ -649,6 +680,10 @@ size_t audio_stereo(Audio *audio, int16_t *pcm, size_t frames) {
 }
 
 bool audio_pump(Audio *audio, const GameData *game) {
+    if (audio->score_deadline && (!audio->stream || !audio->enabled ||
+        audio->music_muted || !audio->music_volume || !music_playing(audio) ||
+        !audio->score_remaining || SDL_GetTicksNS() >= audio->score_deadline))
+        start_score(audio,game,audio->score_target,1,true);
     if (!audio->stream) return true;
     unsigned selected;
     bool continuation = audio->follow && audio->span >= audio->voice.count;
@@ -685,6 +720,10 @@ bool audio_pump(Audio *audio, const GameData *game) {
             audio->queue_extra -= AUDIO_CHUNK;
             audio->stable_samples = 0;
             target -= AUDIO_CHUNK;
+        }
+        if (audio->score_deadline && (!audio->score_remaining || !music_playing(audio))) {
+            start_score(audio,game,audio->score_target,1,true);
+            continue;
         }
         if (frames < AUDIO_CHUNK) {
             audio->voice = (AudioSample){0};

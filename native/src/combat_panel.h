@@ -1,6 +1,6 @@
 /* Included by main.c after the existing tapestry and serif drawing helpers. */
 #ifndef MIST_COMBAT_BUILD
-#define MIST_COMBAT_BUILD "0.3.0-beta.1 RC4"
+#define MIST_COMBAT_BUILD "v0.3.0-beta.2"
 #endif
 
 static int journal_size(const CombatJournal *j) {
@@ -25,10 +25,15 @@ static void open_journal(App *a,bool direct) {
 /* No path, profile settings, player names or save payload in the report. */
 static bool export_journal(App *a) {
     CombatJournal *j=&a->journal;
-    size_t cap=256+768*journal_size(j);
+    bool asc=ascending_display(a);
+    size_t cap=512+768*journal_size(j);
     char *text=malloc(cap);
     if (!text) return false;
-    size_t used=snprintf(text,cap,"MistEngine " MIST_COMBAT_BUILD " / Strahd / Enhanced / Detailed\n"
+    size_t used=snprintf(text,cap,asc ?
+        "MistEngine " MIST_COMBAT_BUILD " / Strahd / Enhanced / Detailed / Ascending AC\n"
+        "Simulation seconds since first event (includes rest). Party numbers are positions at the time.\n"
+        "Attack = d20 + base + signed modifiers. Meet or beat AC. Automatic results use the checked die (including party die bonuses).\n"
+        : "MistEngine " MIST_COMBAT_BUILD " / Strahd / Enhanced / Detailed\n"
         "Simulation seconds since first event (includes rest). Party numbers are positions at the time. Weapon and STR adjust the required roll. Die bonuses adjust d20.\n");
     for (uint64_t k=j->total-journal_size(j);k<j->total;++k) {
         const CombatEvent *e=j->events+k%LOG_LIMIT;
@@ -44,8 +49,10 @@ static bool export_journal(App *a) {
             e->tick*CAMPAIGN_TICK_SECONDS,line);
         if (length<0 || (size_t)length>=cap-used) { free(text); return false; }
         used+=length;
-        for (int r=0;r<3;++r) if (*e->detail[r]) {
-            length=snprintf(text+used,cap-used,"  %s\n",e->detail[r]);
+        for (int r=0;r<3;++r) {
+            const char *detail=history_row(e,r,asc);
+            if (!*detail) continue;
+            length=snprintf(text+used,cap-used,"  %s\n",detail);
             if (length<0 || (size_t)length>=cap-used) { free(text); return false; }
             used+=length;
         }
@@ -85,6 +92,23 @@ static void journal_input(App *a,SDL_Event event) {
     journal_scroll(j,row);
 }
 
+/* Preserve event paging. Long summaries use two lines in the same row. */
+static int journal_summary(App *a,const char *s,int y,uint32_t color) {
+    if (reading_width(s,18)<=754) {
+        reading(a,135,y,754,21,0,s,color);
+        return 21;
+    }
+    char first[sizeof(((CombatEvent *)0)->line)];
+    size_t n=strlen(s)/2;
+    while (s[n] && s[n]!=' ') ++n;
+    if (!s[n]) n=strlen(s)/2;
+    memcpy(first,s,n);
+    first[n]=0;
+    reading(a,135,y,754,16,0,first,color);
+    reading(a,135,y+16,754,16,0,s+n+(s[n]==' '),color);
+    return 32;
+}
+
 static void render_journal(App *a) {
     const CombatJournal *j=&a->journal;
     const uint32_t gold=0xffffd795,cream=0xffffefd3,ink=0xff21151d;
@@ -105,12 +129,14 @@ static void render_journal(App *a) {
         unsigned sec=(unsigned)(e->tick*CAMPAIGN_TICK_SECONDS);
         snprintf(stamp,sizeof stamp,"%02u:%02u",sec/60,sec%60);
         reading(a,67,y+2,61,17,0,stamp,gold);
-        reading(a,135,y,754,21,0,e->line,colors[e->kind]);
+        int height=journal_summary(a,e->line,y,colors[e->kind]);
         if (j->detailed) {
-            int line=y+26;
-            for (int r=0;r<3;++r) if (*e->detail[r]) {
-                reading(a,135,line,754,18,0,e->detail[r],cream);
-                line+=21;
+            int line=y+height+3;
+            for (int r=0;r<3;++r) {
+                const char *detail=history_row(e,r,ascending_display(a));
+                if (!*detail) continue;
+                reading(a,135,line,754,18,0,detail,cream);
+                line+=19;
             }
             if (i+1<end) box(a,135,y+92,754,1,0xffab6554);
         }

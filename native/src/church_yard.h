@@ -38,25 +38,72 @@ static void grave_thorns(RoofFrame *r,const SceneCamera *c,float x,float y,unsig
 
 #include "church_vaults.h"
 
-static void cemetery_roofs(RoofFrame *r,const SceneCamera *c) {
-    static const int tombs[][2]={{54,3},{28,12},{40,12},{3,28},{48,33},{27,34},
-                                 {7,49},{31,50},{17,59}};
-    RoofFace coping={.material=ASHLAR}, slate={.material=TILE,.colour=2,.weathered=true,.stack=-100};
-    for (unsigned i=0;i<SDL_arraysize(tombs);i++) {
-        float x=tombs[i][0]+2.5f,y=tombs[i][1]+2.5f;
-        if ((x-c->x)*r->dx+(y-c->y)*r->dy< -5) continue;
-        if (r->yard) { family_vault(r,c,x,y,i); continue; }
-        church_course(r,c,coping,x,y,1.5f,1.68f,2.52f,2.58f);
-        church_course(r,c,slate,x,y,1.68f,2.47f,2.58f,.02f);
-        if (i%2) grave_cross(r,c,x,y,2.43f,.04f);
+/* Half-open grid boundaries measured from LEVELS.DAT area 8. The
+   outer row is shared with the perimeter on the boundary vaults. */
+typedef struct { uint8_t x,y,w,h; } VaultPlan;
+static const VaultPlan vaults[]={
+    {54,3,7,5}, {28,12,5,5}, {39,12,5,5}, {3,28,5,5},
+    {48,33,5,6}, {27,34,5,6}, {7,49,5,6}, {31,50,5,6},
+    {17,59,5,5}, {0,2,7,5}, {59,39,5,6}
+};
+
+/* The inscribed stepped tomb is star-shaped about its crown. Each
+   outside edge supplies one coping facet and a matching slate facet. */
+static const uint8_t stepped_rim[][2]={
+    {13,10},{17,10},{17,11},{18,11},{18,12},{19,12},{19,17},{18,17},
+    {18,18},{17,18},{17,19},{13,19},{13,18},{12,18},{12,17},{9,17},
+    {9,12},{12,12},{12,11},{13,11}
+};
+
+static void stepped_vault(RoofFrame *r,const SceneCamera *c,RoofFace stone,RoofFace slate) {
+    const float x=15,y=14.5f,hip=2.18f,peak=3.35f;
+    RoofVertex apex={x,y,peak,0,peak-hip};
+    for (unsigned j=0;j<SDL_arraysize(stepped_rim);j++) {
+        const uint8_t *a=stepped_rim[j], *b=stepped_rim[(j+1)%SDL_arraysize(stepped_rim)];
+        float dx=b[0]-a[0],dy=b[1]-a[1];
+        stone.shade=slate.shade=dx>0 ? .68f : dx<0 ? 1.12f : dy>0 ? .8f : .98f;
+        RoofVertex l={a[0],a[1],WALL_HEIGHT,dx?a[0]:a[1],0};
+        RoofVertex h={b[0],b[1],WALL_HEIGHT,dx?b[0]:b[1],0};
+        RoofVertex u={x+.74f*(l.x-x),y+.74f*(l.y-y),hip,l.u,hip-WALL_HEIGHT};
+        RoofVertex v={x+.74f*(h.x-x),y+.74f*(h.y-y),hip,h.u,hip-WALL_HEIGHT};
+        roof_face(r,c,stone,l,h,v,u);
+        u.v=v.v=0;
+        apex.u=dx?x:y;
+        roof_face(r,c,slate,u,v,apex,apex);
     }
-    /* Weathered coping on the stepped central vault and the two gate piers. */
-    church_course(r,c,coping,14.5f,14.5f,1.5f,2.18f,3.54f,2.6f);
-    church_course(r,c,slate,14.5f,14.5f,2.18f,3.35f,2.6f,0);
-    grave_cross(r,c,14.5f,14.5f,3.28f,-.09f);
+    /* The only sliding doorway in area 8 opens onto a one-cell recess.
+       Finish the underside of the roof at the head of that opening. */
+    if (c->x>=18) {
+        stone.shade=.62f;
+        roof_face(r,c,stone,(RoofVertex){18,14,WALL_HEIGHT,0,0},(RoofVertex){19,14,WALL_HEIGHT,1,0},
+                  (RoofVertex){19,15,WALL_HEIGHT,1,1},(RoofVertex){18,15,WALL_HEIGHT,0,1});
+    }
+    grave_cross(r,c,x,y,3.28f,-.09f);
+}
+
+static void cemetery_roofs(RoofFrame *r,const SceneCamera *c,float upper) {
+    RoofFace coping={.material=ASHLAR}, slate={.material=TILE,.colour=2,.weathered=true,.stack=-100};
+    for (unsigned i=0;i<SDL_arraysize(vaults);i++) {
+        VaultPlan p=vaults[i];
+        float w=p.w*.5f,d=p.h*.5f,x=p.x+w,y=p.y+d;
+        if (!visible_church_box(r,c,x,y,2.1f,w+.20f,d+.20f,2.1f)) continue;
+        if (r->yard) { family_vault(r,c,x,y,w-2.5f,d-2.5f,i); continue; }
+        vault_course(r,c,coping,x,y,w-2.5f,d-2.5f,WALL_HEIGHT,1.68f,2.5f,2.58f);
+        vault_course(r,c,slate,x,y,w-2.5f,d-2.5f,1.68f,2.47f,2.58f,0);
+        if (i%2 && i<9) grave_cross(r,c,x,y,2.43f,.04f);
+    }
+    if (visible_church_box(r,c,14,14.5f,2.75f,5,4.5f,1.5f)) stepped_vault(r,c,coping,slate);
+    /* The elven crypt and the gate towers have a second wall course.
+       The four projecting piers at the entrance are separated by air. */
+    if (visible_church_box(r,c,60,59,upper+1,4.2f,5.2f,1.1f)) {
+        vault_course(r,c,coping,60,59.5f,0,.5f,upper,upper+.23f,4,4.12f);
+        vault_course(r,c,slate,60,59.5f,0,.5f,upper+.23f,upper+2,4.12f,0);
+        for (int x=56;x<=62;x+=2)
+            church_course(r,c,coping,x+.5f,54.5f,upper,upper+.23f,.5f,0);
+    }
     for (int i=0;i<2;i++) {
         float x=i ? 37.5f : 24.5f;
-        church_course(r,c,coping,x,2.5f,2.625f,3.01f,2.52f,2.24f);
+        church_course(r,c,coping,x,2.5f,upper,3.01f,2.52f,2.24f);
         church_course(r,c,slate,x,2.5f,3.01f,3.85f,2.24f,0);
     }
     /* Low pairs behind the two surviving grave clusters. */

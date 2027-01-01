@@ -1,7 +1,7 @@
 #include "stone_combat.h"
 #include "stone.h"
 
-/* CODE.2 object offsets and supported cases in docs/assignments/SP002-combat.md. */
+/* Combat rules derived from the supported CODE.2 edition. */
 static const uint8_t *record(const GdArchive *table, unsigned id, unsigned stride) {
     if (!table->bytes || id >= table->count || table->size < 4 ||
         id >= (table->size-4)/stride) return NULL;

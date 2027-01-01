@@ -84,6 +84,12 @@ SceneHit scene_pick_at(const Scene *scene, unsigned area, const SceneCamera *cam
                        GameData *game, const GdMap *map, double forward_limit, double x, double y);
 typedef void (*SceneDrawRows)(const void *frame, unsigned first, unsigned end);
 
+typedef struct {
+    unsigned slot;
+    GdPlacement pose;
+    double right,up;
+} WildlifeView;
+
 /* Caller-owned sort space. Zero initialize and free storage with free().
    Optional visible surface depths are tightly packed at camera width. */
 typedef struct {
@@ -98,6 +104,9 @@ typedef struct {
     unsigned aura_phase;
     const NpcArea *encounter;
     unsigned creature_detail;
+    bool spectral_light;
+    unsigned wildlife_count;
+    WildlifeView wildlife[8];
     bool enhanced_light;
     GdPlacement *missile;
     const GdMap *grove; /* Borrowed, render-only. Never part of hit testing. */

@@ -1,5 +1,13 @@
 /* Area 29. Included by main.c so all changes use the active area's ordinary
    dialogue, door, placement and save paths. */
+static void environmental_score(App *a, unsigned track) {
+    Audio *audio = &a->audio;
+    if (!audio->enabled || audio_defer_score(audio,track)) return;
+    /* C+28c54 reselects even the same resource. */
+    if (audio->music_track == track) audio->music_track = AUDIO_NO_TRACK;
+    if (audio_select_music(audio,&a->game,track)) audio->music_fade = AUDIO_MUSIC_FADE;
+}
+
 static void relic_entry(App *a, unsigned group, const uint8_t *actions, unsigned count) {
     if (group >= 22 && group <= 27) {
         /* Approach plates alternate opening and closing the same three doors.
@@ -11,6 +19,8 @@ static void relic_entry(App *a, unsigned group, const uint8_t *actions, unsigned
         if (door < 0) return;
         WorldDoor *state = door_state(a,(unsigned)door);
         if (state) command_door(a,state,!actions[0]);
+        /* +559 follows the door command even if the door is busy. */
+        if (count==2) environmental_score(a,actions[8]);
         return;
     }
     if (group != 28 || count != 3 || actions[0] != 11 || actions[3] != 11
@@ -32,6 +42,8 @@ static void relic_entry(App *a, unsigned group, const uint8_t *actions, unsigned
     a->talk.pointer_x = a->talk.pointer_y = -1;
     a->message_time = 0;
     format_party_dialogue(a);
+    /* Last op after the scene request and its committed disable. */
+    environmental_score(a,actions[13]);
 }
 
 /* C+74 sets flag 58 after script 28, regardless of inventory or chosen topic. */
@@ -172,6 +184,7 @@ static void relic_step(App *a, NpcActor *actor, unsigned index, int dx, int dy) 
     if (actor->phase == NPC_RANGED_WINDUP) {
         if (a->trap.count < AREA_TRAP_LIMIT) {
             unsigned i = a->trap.count++;
+            a->trap.timed[i] = a->trap.lightning[i] = false;
             a->trap.x[i] = actor->x_fixed;
             a->trap.y[i] = actor->y_fixed;
             a->trap.heading[i] = actor->heading;
@@ -186,11 +199,14 @@ static void relic_step(App *a, NpcActor *actor, unsigned index, int dx, int dy) 
         double x = actor->x_fixed/65536.0, y = actor->y_fixed/65536.0;
         int reflected=0;
         if (fabs(a->x-x) <= NPC_MELEE_RANGE && fabs(a->y-y) <= NPC_MELEE_RANGE
-            && line_to_entity(a,x,y,NPC_MELEE_RANGE*1.415,false)
-            && strike_with_return(a,8,actor->heading,actor->slowed,&reflected)) say_npc(a,8,"STRIKES");
+            && line_to_entity(a,x,y,NPC_MELEE_RANGE*1.415,false)) {
+            int damage=strike_with_return(a,8,actor->heading,actor->slowed,&reflected);
+            if (terminal_hit(a)) return;
+            if (damage) say_npc(a,8,"STRIKES");
+        }
         actor->phase = actor->phase == NPC_SPECIAL_WINDUP ? NPC_SPECIAL_RECOVER : NPC_RECOVER;
         actor->wait = relic_recovery(actor);
-        if (reflected) damage_npc(a,NULL,index,reflected);
+        if (reflected) return_energy(a,index,reflected);
         return;
     }
     /* C+1b2db updates facing even during relocation. The signed shift

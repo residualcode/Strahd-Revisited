@@ -157,6 +157,52 @@ static float ground_drift(const Environment *env, unsigned a,unsigned b) {
     return (cloud-128)*.00055f;
 }
 
+/* Local axes run across and out from each mansion gate. The slate
+   channel stops at the street, where runoff discolours the mud. */
+static uint32_t mansion_court(const Environment *env,double x,double y,double distance,
+                              int patch,float shadow,uint32_t street) {
+    bool west=x<22;
+    float across=west ? y-22.5 : x-34.5;
+    float along=west ? 22-x : y-29;
+    float half=west ? 4.5f:5.5f, depth=west ? 5:6;
+    float rim=fminf(half-fabsf(across),depth-along);
+    if (along<0 || rim<-.75f) return street;
+    float wet=env->paving_wet;
+    if (rim<0) {
+        float run=fmaxf(0,1-2*fabsf(fabsf(across)-1.5f));
+        return wood_scale(street,1-wet*(.12f+.25f*run)*(1+rim/.75f));
+    }
+
+    /* Staggered limestone, a double border and a compass inlay in
+       the centre of the main court. Filter narrow seams at distance. */
+    float v=along*2, u=(across+half)*1.5f+.5f*((int)v&1);
+    float joint=fminf(.5f-fabsf(u-floorf(u)-.5f),.5f-fabsf(v-floorf(v)-.5f));
+    unsigned seed=sky_hash((int)u,(int)v);
+    float wear=.88f+.0009f*seed+.0009f*patch;
+    uint32_t c=0xffac9980;
+    if (rim<.34f) c=rim<.08f || rim>.27f ? 0xffc7b385:0xff4c4749;
+    if (rim>.34f && fabsf(fabsf(across)-1.5f)<.085f) c=0xff57484a;
+    if (!west) {
+        float dx=fabsf(across),dy=fabsf(along-3);
+        float diamond=dx+dy;
+        if (diamond<1.38f) {
+            float star=fmaxf(dx,dy)+2.4f*fminf(dx,dy);
+            c=diamond>1.28f ? 0xff553938 : diamond>1.18f ? 0xffdfb776 :
+              star<1.12f ? (dx>dy ? 0xffd5b16b:0xfff0d7a1) : 0xff464552;
+            wear=1+patch*.0008f;
+        }
+    }
+    float seam=fmaxf(0,1-joint*28)*fmaxf(0,1-(float)distance*.12f);
+    c=wood_scale(c,shadow*wear*(1-.46f*seam-.20f*wet));
+    if (wet>0) {
+        float shine=fminf(1,fmaxf(0,.52f+patch*.012f));
+        if (rim>.08f && rim<.27f) shine=1;
+        c=sky_mix(c,wood_scale(0xffafc6db,1-.70f*env->air.darkness),
+                  (unsigned)(wet*shine*80*(1-seam)));
+    }
+    return c;
+}
+
 static uint32_t refined_ground(const Environment *env, const uint32_t *tile,
                                double x,double y,double distance,bool grass) {
     const WoodlandCache *cache=env->woodland;
@@ -282,8 +328,13 @@ static uint32_t refined_ground(const Environment *env, const uint32_t *tile,
                     color=sky_mix(color,wood_scale(0xff524b36,.89f-env->village_dusk*.002f),
                                   (unsigned)fminf(92,(-31-patch-broad)*1.8f));
             }
-            return wood_rgb(((color>>16)&255)*(k-.085f*damp),((color>>8)&255)*k,
-                            (color&255)*(k+.07f*damp));
+            uint32_t street=wood_rgb(((color>>16)&255)*(k-.085f*damp),((color>>8)&255)*k,
+                                     (color&255)*(k+.07f*damp));
+            if (env->detail && ((x>=28 && x<41 && y>=29 && y<36) ||
+                                (x>=16 && x<22 && y>=17 && y<28)) &&
+                !plane_patch(&env->app->map,tx,ty))
+                return mansion_court(env,x,y,distance,patch,1-.31f*edge*edge,street);
+            return street;
         }
         /* Leave a little of the near-field stone grain in the joints. */
         if (cache->profile==&stone_floor && distance<3) {

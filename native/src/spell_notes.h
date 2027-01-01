@@ -35,7 +35,7 @@ static const char *spell_effect(unsigned id) {
     case SPELL_NEUTRALIZE_POISON: return "Remove poison from a poisoned ally now.";
     case SPELL_REMOVE_PARALYSIS: return "Free a paralysed ally immediately.";
     case SPELL_CURE_DISEASE: return "Cure a diseased ally immediately.";
-    case SPELL_NEGATIVE_PLANE: return "Ward against the next qualifying draining attack.";
+    case SPELL_NEGATIVE_PLANE: return "Next undead hit spends the ward, even without drain. Returns 2d6 once.";
     case SPELL_DISPEL: case SPELL_PRIEST_DISPEL: return "Clear removable effects on the party now, including buffs.";
     case SPELL_DRAW_STR: return "Gain 1 Strength plus 1 per three levels for 1 minute per level, up to the cap.";
     case SPELL_DRAW_DEX: return "Gain 1 Dexterity plus 1 per three levels for 1 minute per level, up to the cap.";
@@ -103,6 +103,13 @@ static void book_notes(App *a,unsigned book) {
             const char *target=spell_target_hint(spell);
             char summary[128];
             const char *effect=campaign_spell_supported(spell) ? spell_summary(&a->game,spell,summary) : NULL;
+            if (effect && ascending_display(a) && ascending_spell(spell)) effect=ascending_spell(spell);
+            if (spell==SPELL_IMPROVED_IDENTIFY && a->party_identify) {
+                target="Party";
+                effect="Identifies party equipment, packs and their contents.";
+            }
+            if (spell==SPELL_NEGATIVE_PLANE && a->improved_plane)
+                effect="Blocks all level drain for 6 minutes. One 2d6 return per cast.";
             if (!effect) {
                 first="Unavailable in this build";
                 second="This entry has no playable effect. It cannot be prepared or cast.";

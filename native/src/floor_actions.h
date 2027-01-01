@@ -58,7 +58,7 @@ static bool floor_material(App *a, const uint8_t *op) {
 
 /* +48d passes (kind, (8-dir)*45, 4, x+.5, y+.5). encounter_vector
    numbers the eight headings clockwise from increasing world Y. */
-static bool floor_launches(App *a, const uint8_t *ops, unsigned count) {
+static bool floor_launches(App *a, const uint8_t *ops, unsigned count, bool timed) {
     if (!count || count>5) return false;
     bool shot=false;
     for (unsigned i=0;i<count;++i) {
@@ -78,14 +78,51 @@ static bool floor_launches(App *a, const uint8_t *ops, unsigned count) {
         else {
             AreaTrap *t=&a->trap;
             unsigned n=t->count;
-            if (!area_trap_launch_at(t,op[1]*65536u+32768)) continue;
-            t->x[n]=op[2]*65536u+32768;
+            if (n+a->bolt_count>=AREA_TRAP_LIMIT) continue;
+            unsigned x=op[2]*65536u+32768,y=op[1]*65536u+32768;
+            if (a->game.sound_bases_available && ((a->map.cells[op[1]*a->map.width+op[2]]&0x40)
+                || (fabs(a->x*65536-x)<10 && fabs(a->y*65536-y)<10)))
+                audio_event(&a->audio,"trap",a->game.spell_sound_base+(op[3]?54:27),255,0,1);
+            /* Area 7 uses the same DOS launch for plates and timers.
+               Move just this shot clear of an overlapping party. */
+            bool catacomb_fire=a->game.game_id==GD_STRAHD && a->level==7 && !op[3];
+            if (!catacomb_fire && trap_origin_hit(a,op[2],op[1],op[3]!=0,timed)) {
+                if (a->defeated) return true;
+                continue;
+            }
+            if (!area_trap_launch_at(t,y)) continue;
+            t->timed[n]=timed;
+            t->x[n]=x;
             t->heading[n]=op[4];
             t->lightning[n]=op[3]!=0;
-            if (a->game.sound_bases_available && ((a->map.cells[op[1]*a->map.width+op[2]]&0x40)
-                || (fabs(a->x*65536-t->x[n])<10 && fabs(a->y*65536-t->y[n])<10)))
-                audio_event(&a->audio,"trap",a->game.spell_sound_base+(op[3]?54:27),255,0,1);
+            if (timed || catacomb_fire) cavern_clear_origin(a,n);
         }
     }
     return true;
+}
+
+/* C+1f86c uses the gated BIOS clock, sampled once per world update. The
+   campaign clock stores 1080 ticks per minute. Convert its elapsed time
+   to BIOS units without advancing a second clock during pauses. */
+static void cavern_traps(App *a) {
+    if (!a->campaign.active || !campaign_party_alive(&a->campaign)) return;
+    double seconds=a->campaign.combat_tick*CAMPAIGN_TICK_SECONDS+a->campaign.combat_remainder;
+    uint64_t now=(uint64_t)(seconds*(2.0/ENCOUNTER_SECONDS)+1e-9);
+    CavernTimer *timer=&a->cavern_timer;
+    if (now<=timer->last+180) return;
+
+    /* Each case falls through to group 49. Empty groups still count.
+       Even after rest, DOS performs a single pass then records now. */
+    unsigned first=49-timer->phase;
+    timer->phase=(timer->phase+1)%5;
+    timer->last=now;
+    for (unsigned group=first;group<=49;++group) {
+        const uint8_t *ops;
+        unsigned count;
+        if (!gd_area_actions(&a->game,a->level,group,&ops,&count) || !count) continue;
+        for (unsigned i=0;i<count;++i)
+            if (ops[5*i]!=3) return;
+        floor_launches(a,ops,count,true);
+        if (a->defeated) return;
+    }
 }

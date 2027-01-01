@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(MistEngine VERSION 0.3.0 LANGUAGES C)
-message(STATUS "MistEngine ${PROJECT_VERSION}-beta.1 RC4")
+message(STATUS "MistEngine v${PROJECT_VERSION}-beta.2 - Kingdoms in the Mist")
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
 add_executable(strahd-revisited src/main.c src/game_data.c src/original_tables.c src/world_state.c src/door_geometry.c src/scene.c src/campaign.c src/npc.c src/dialogue.c src/hud.c src/save.c src/audio.c src/xmidi.c src/music.c src/roland.c src/cinematic.c src/intro.c src/menu.c src/classic_input.c src/setup.c src/branding.c
@@ -14,7 +14,9 @@ add_executable(strahd-revisited src/main.c src/game_data.c src/original_tables.c
 set_target_properties(strahd-revisited PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES)
 target_link_libraries(strahd-revisited PRIVATE SDL3::SDL3)
 foreach(effect woodland-rain.wav midnight-bell.wav)
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/${effect}")
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/${effect}")
+    message(FATAL_ERROR "Missing required effect ${effect}")
+  else()
     add_custom_command(TARGET strahd-revisited POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_if_different
               "${CMAKE_CURRENT_SOURCE_DIR}/assets/${effect}"

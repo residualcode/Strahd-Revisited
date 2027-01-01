@@ -1,8 +1,8 @@
 #include "church_seals.h"
 
-/* Indexed by the original five-cell vault footprints in church_yard.h. */
+/* Indexed by the vault plans in church_yard.h. */
 enum VaultHouse { PARISH, HOUSE, LOST };
-static const uint8_t vault_house[9]={LOST,PARISH,HOUSE,PARISH,LOST,HOUSE,PARISH,HOUSE,LOST};
+static const uint8_t vault_house[]={LOST,PARISH,HOUSE,PARISH,LOST,HOUSE,PARISH,HOUSE,LOST,LOST,LOST};
 
 static uint32_t crypt_pixel(const RoofFace *f,float u,float v,float light) {
     unsigned id=f->age;

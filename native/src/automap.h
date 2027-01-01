@@ -148,6 +148,7 @@ typedef struct {
     int w,h;
     const uint32_t *pal;
     int zoom;
+    bool has_routes;
 } Chart;
 
 static void chart_blit(Chart *c,int x,int y,int id,int tile,int w,int h) {
@@ -163,19 +164,24 @@ static void chart_blit(Chart *c,int x,int y,int id,int tile,int w,int h) {
     }
 }
 
-static void chart_text(Chart *c,int x,int y,int limit,const char *s) {
+static void chart_label(Chart *c,int x,int y,int limit,const char *s,int scale) {
     App *a=c->app;
     Wall *f=&a->map_font;
     if (!f->pixels) return;
-    for (const unsigned char *p=(const unsigned char *)s; *p && x+(int)f->width<=limit; ++p) {
+    for (const unsigned char *p=(const unsigned char *)s; *p && x+scale*(int)f->width<=limit; ++p) {
         if (*p>=128) continue;
         const uint8_t *glyph=f->pixels+*p*f->width*f->height;
-        for (unsigned j=0;j<f->height && y+(int)j<c->h;++j)
-            for (unsigned i=0;i<f->width;++i)
-                if (glyph[j*f->width+i]!=a->map_key)
-                    c->pixels[(y+j)*c->w+x+i]=c->pal[glyph[j*f->width+i]];
-        x+=a->map_widths[*p];
+        for (int j=0;j<scale*(int)f->height && y+j<c->h;++j)
+            for (int i=0;i<scale*(int)f->width;++i) {
+                unsigned ink=glyph[(j/scale)*f->width+i/scale];
+                if (ink!=a->map_key) c->pixels[(y+j)*c->w+x+i]=c->pal[ink];
+            }
+        x+=scale*a->map_widths[*p];
     }
+}
+
+static void chart_text(Chart *c,int x,int y,int limit,const char *s) {
+    chart_label(c,x,y,limit,s,1);
 }
 
 static void chart_area(App *a,char name[128]) {
@@ -190,8 +196,38 @@ static void chart_paper(Chart *c) {
         c->pixels[y*c->w+x]=c->pal[tile[(y%200)*96+x%96]];
 }
 
-static void chart_legend(Chart *c,int left,int top) {
+typedef enum { ROUTE_NONE, ROUTE_ENTRANCE, ROUTE_STAIRS, ROUTE_EXIT } ChartKind;
+typedef struct { ChartKind kind; int destination; bool down; } ChartRoute;
+
+/* Five columns and eight scanlines per cell. At fit scale the colour
+   survives even when the map has only one column per square. */
+static void chart_route_icon(Chart *c,SDL_Rect r,ChartKind kind,bool down) {
+    static const uint8_t rows[][8]={
+        [ROUTE_ENTRANCE]={0,14,17,17,17,17,17,0},
+        [ROUTE_STAIRS]  ={0,3,2,14,8,24,16,0},
+        [ROUTE_EXIT]    ={0,4,2,31,31,2,4,0}
+    };
+    static const uint32_t ink[]={0,0xfff7ce79u,0xff89d9ffu,0xff86f1aeu};
+    for (int j=0;j<r.h;j++) for (int i=0;i<r.w;i++) {
+        int u=i*5/r.w, v=j*8/r.h;
+        bool pin=r.w<5;
+        if (down) u=4-u;
+        bool lit=pin ? (i==1 || j==2) && j>0 && j<4 : (rows[kind][v] & (16>>u));
+        c->pixels[(r.y+j)*c->w+r.x+i]=lit ? ink[kind] : 0xff241821u;
+    }
+}
+
+static const char *chart_route_name(ChartKind kind) {
+    static const char *const names[]={"","ENTRANCE","STAIRS","EXIT"};
+    return names[kind];
+}
+
+static void chart_legend(Chart *c,int left,int top,bool screen) {
     static const int symbols[]={6,34,42,47,48,49,50,51,52,53,54,55,56};
+    /* Keep route-free printouts identical in both profiles. */
+    bool routes=c->app->profile==PROFILE_ENHANCED && (screen || c->has_routes);
+    int pitch=routes && screen ? 9 : 10;
+    if (pitch==9) top=20;
     for (int i=0;i<13;++i) {
         if (i==9 && c->app->map.sky_type==255) continue;
         char name[64];
@@ -199,7 +235,14 @@ static void chart_legend(Chart *c,int left,int top) {
         if (symbols[i]==47) chart_blit(c,left,top+1,52,c->app->level==23 ? 46 : 45,8,8);
         chart_blit(c,left,top+1,52,symbols[i],8,8);
         chart_text(c,left+8,top,c->w-1,name);
-        top+=10;
+        top+=pitch;
+    }
+    if (!routes) return;
+    top+=4;
+    for (int k=ROUTE_ENTRANCE;k<=ROUTE_EXIT;k++) {
+        chart_route_icon(c,(SDL_Rect){left,top+1,5,8},k,false);
+        chart_text(c,left+8,top,c->w-1,chart_route_name(k));
+        top+=pitch;
     }
 }
 
@@ -294,32 +337,74 @@ static int chart_marker(App *a, const GdPlacement *p) {
     return 56;
 }
 
-/* North is -X and east is +Y on the heading strip. Paint the party
-   last so neighboring cells cannot erase its direction indicator. */
-/* The v18 chart remembers squares, not named links. Require BOTH
-   the source and exact landing square, never just a visited region.
-   Hidden floor triggers without a visible threshold are not landmarks. */
-static int chart_destination(App *a,int x,int y) {
-    if (a->profile!=PROFILE_ENHANCED || !chart_seen(a,x,y)) return -1;
+/* Only the threshold must be charted to draw an icon. Keep the name
+   private until the exact landing cell is in permanent exploration. */
+static ChartRoute chart_route(App *a,int x,int y) {
+    ChartRoute none={ROUTE_NONE,-1,false};
+    if (a->profile!=PROFILE_ENHANCED || !chart_seen(a,x,y)) return none;
     const GdCellEvent *e=gd_cell_event(&a->map,x,y);
-    unsigned dest,tx,ty;
-    if (e && e->raw[0]==8 && (e->raw[6]!=a->level ||
-        (a->level==VISTANI_TAVERN_LEVEL && x==15 && (y==5 || y==21))) &&
-        (a->map.cells[y*a->map.width+x]&0x1800)==0x1000 && material(a,x,y)) {
+    unsigned level=a->level,dest,tx,ty;
+    ChartKind kind=ROUTE_EXIT;
+    bool down=false;
+    if (e && e->raw[0]==8) {
+        unsigned cell=a->map.cells[y*a->map.width+x];
+        if ((cell&0x1800)!=0x1000) return none;
         dest=e->raw[6]; tx=e->raw[7]; ty=e->raw[8];
-    } else if (a->level==5 && x==55 && y==9 && campaign_flag(&a->campaign,146)) {
+        if (!(cell&63)) {
+            /* Only outbound paths, never invisible local floor warps. */
+            if (level==dest) return none;
+        } else {
+            if (level==10 && dest==7 && material(a,92,9)) return none;
+            /* The same stair faces are used on multiple floors, even
+               where both flights share one map (tavern and towers). */
+            unsigned face=a->map.materials[0][cell&63];
+            switch (face) {
+            case 9: case 10: case 11: case 108: case 109: case 113:
+            case 176: case 196: case 279: case 387: case 391:
+                kind=ROUTE_STAIRS; down=true; break;
+            case 8: case 25: case 26: case 27: case 38: case 112:
+            case 175: case 177: case 179: case 195: case 197: case 277:
+            case 357: case 389:
+                kind=ROUTE_STAIRS; break;
+            default:
+                if (level==8 || level==11 || level==18 || level==24 || level==31)
+                    kind=ROUTE_ENTRANCE;
+                break;
+            }
+        }
+    } else if (level==5 && x==55 && y==9 && campaign_flag(&a->campaign,146)) {
         dest=24; tx=38; ty=55;
-    } else if ((a->level==23 && x==11 && y==43) ||
-               (a->level==10 && x==49 && y==94 && campaign_flag(&a->campaign,194))) {
+    } else if ((level==23 && x==11 && y==43) ||
+               (level==10 && x==49 && y==94 && campaign_flag(&a->campaign,194))) {
         const GdPlacement *hatch=hatch_at(&a->map,x,y);
-        if (!hatch || hatch->frame_offset!=1) return -1;
-        if (a->level==23) { dest=19; tx=3; ty=10; }
+        if (!hatch || hatch->frame_offset!=1) return none;
+        kind=ROUTE_ENTRANCE;
+        if (level==23) { dest=19; tx=3; ty=10; }
         else { dest=6; tx=6; ty=62; }
-    } else return -1;
-    if (dest>=CHART_AREAS || tx>=CHART_SIDE || ty>=CHART_SIDE) return -1;
+    } else return none;
+    if (dest>=CHART_AREAS || tx>=CHART_SIDE || ty>=CHART_SIDE) return none;
     const uint8_t *bits=a->history.area[dest];
     unsigned bit=ty*CHART_SIDE+tx;
-    return bits && (bits[bit/8]&(1u<<(bit%8))) ? (int)dest : -1;
+    bool known=bits && (bits[bit/8]&(1u<<(bit%8)));
+    /* Do not distinguish the forest's outbound teleporters from its
+       local ones until the far end is charted too. */
+    if ((level==16 || level==17) && !known) return none;
+    return (ChartRoute){kind,known ? (int)dest : -1,down};
+}
+
+static void chart_route_caption(Chart *c,ChartRoute route) {
+    const char *label=route.kind==ROUTE_STAIRS ? (route.down ? "STAIRS DOWN" : "STAIRS UP")
+                                              : chart_route_name(route.kind);
+    char area[128],line[160];
+    if (route.destination<0 || (unsigned)route.destination==c->app->level ||
+        !gd_text(&c->app->game,621+route.destination,area,sizeof area)) {
+        chart_text(c,9,360,240,label);
+        return;
+    }
+    for (char *p=area;*p;++p) if (*p=='#') *p=' ';
+    const char *floor=strchr(area,':');
+    snprintf(line,sizeof line,"%s  %s",label,floor && route.kind==ROUTE_STAIRS ? floor+1 : area);
+    chart_text(c,9,360,240,line);
 }
 
 static void chart_hover(App *a,int x,int y) {
@@ -330,15 +415,36 @@ static void chart_hover(App *a,int x,int y) {
     a->chart_hover_y=((x-g.x+1)*CHART_UNIT-1)/(g.scale*CHART_DX);
 }
 
-/* Inset gold arch on the existing paper. The reduced chart only has
-   room for a pin. Draw beneath objects, the party and handwritten notes. */
-static void chart_arch(Chart *c,SDL_Rect r) {
-    for (int j=0;j<r.h;++j) for (int i=0;i<r.w;++i) {
-        int u=i*5/r.w, v=j*8/r.h;
-        if (!v || v==7 || ((u==0 || u==4) && v<3)) continue;
-        bool rim=u==0 || u==4 || v==1 || (v==2 && u!=2);
-        c->pixels[(r.y+j)*c->w+r.x+i]=rim || r.w<3 ? 0xfff7ce79u : 0xff522023u;
+/* Draw above scenery but below the party and notes. In Fit mode a
+   128-square map has cells as narrow as one pixel. Centre a small
+   outlined pin there without changing the square used for picking. */
+static void chart_pin(Chart *c,ChartGrid g,int x,int y,int left,int top,int right,int bottom) {
+    SDL_Rect r=chart_rect(g,y,x);
+    if (r.x<left || r.x+r.w>right || r.y<top || r.y+r.h>bottom) return;
+    ChartRoute route=chart_route(c->app,x,y);
+    if (!route.kind) return;
+    if (r.w<5) {
+        r.x+=r.w/2-1; r.y+=r.h/2-2;
+        r.w=3; r.h=5;
+        if (r.x<left || r.x+r.w>right || r.y<top || r.y+r.h>bottom) return;
     }
+    c->has_routes=true;
+    chart_route_icon(c,r,route.kind,route.down);
+}
+
+static void chart_routes(Chart *c,ChartGrid g,int left,int top,int right,int bottom) {
+    App *a=c->app;
+    if (a->profile!=PROFILE_ENHANCED || !a->map.event_columns) return;
+    for (unsigned x=0;x<a->map.width;++x) {
+        for (unsigned i=a->map.event_columns[x];i<a->map.event_columns[x+1];i++) {
+            const uint8_t *e=a->map.events[i].raw;
+            if (e[0]==8) chart_pin(c,g,x,e[4],left,top,right,bottom);
+        }
+    }
+    /* Object contacts have no area-transfer record. */
+    if (a->level==5) chart_pin(c,g,55,9,left,top,right,bottom);
+    if (a->level==10) chart_pin(c,g,49,94,left,top,right,bottom);
+    if (a->level==23) chart_pin(c,g,11,43,left,top,right,bottom);
 }
 
 static void chart_cells(Chart *c,ChartGrid g,int left,int top,int right,int bottom,bool preview) {
@@ -356,7 +462,6 @@ static void chart_cells(Chart *c,ChartGrid g,int left,int top,int right,int bott
         int symbol=chart_symbol(a,x,y);
         if (symbol==47) symbol=a->level==23 ? 46 : 45;
         chart_tile(c,r,symbol);
-        if (chart_destination(a,x,y)>=0) chart_arch(c,r);
         /* Stipple the floor below markers. Use only the shared copse
            field, never enemy positions, triggers or undiscovered walls. */
         const Woodland *region=active_woods(a);
@@ -382,6 +487,7 @@ static void chart_cells(Chart *c,ChartGrid g,int left,int top,int right,int bott
         int marker=chart_marker(a,p);
         if (marker>=0) chart_tile(c,r,marker);
     }
+    chart_routes(c,g,left,top,right,bottom);
     SDL_Rect party=chart_rect(g,(int)a->y,(int)a->x);
     int u=party.x,v=party.y,w=party.w,h=party.h,z=c->zoom;
     if (u<left || u+w>right || v<top || v+h>bottom) return;
@@ -417,7 +523,7 @@ static void chart_frame(Chart *c) {
     chart_blit(c,1,192,54,2,16,14);
     chart_blit(c,228,192,54,3,16,14);
     chart_blit(c,240,2,57,0,80,18);
-    chart_legend(c,246,26);
+    chart_legend(c,246,26,true);
     chart_blit(c,286,174,58,0,24,83);
     chart_blit(c,247,168,59,0,40,63);
     chart_blit(c,247,246,63,0,40,26);
@@ -503,7 +609,7 @@ static void chart_edit(App *a,SDL_Window *window,SDL_Keycode key) {
 }
 
 static void draw_chart(App *a) {
-    Chart c={a,a->classic_frame,320,400,a->game.palettes[a->palette],1};
+    Chart c={a,a->classic_frame,320,400,a->game.palettes[a->palette],1,false};
     chart_paper(&c);
     ChartGrid g=chart_grid(a);
     int z=a->map_zoom;
@@ -531,6 +637,17 @@ static void draw_chart(App *a) {
                 c.pixels[(y+j)*320+x+k]=c.pal[0x1b];
     }
     chart_frame(&c);
+    /* Keep world X and Y in the margins beside the north scroll.
+       The chart cursor and note coordinates use transposed axes. */
+    for (int axis=0;axis<2;++axis) {
+        char label[24];
+        snprintf(label,sizeof label,"%c  %d",axis ? 'Y':'X',(int)(axis ? a->y:a->x));
+        int advance=0;
+        for (const char *p=label;*p;++p) advance+=a->map_widths[(unsigned char)*p];
+        int center=axis ? 189:55;
+        int scale=advance<=40 && a->map_font.height<=12 ? 2:1;
+        chart_label(&c,center-scale*advance/2,20-scale*(int)a->map_font.height/2,center+46,label,scale);
+    }
     char title[128];
     chart_area(a,title);
     int width=0;
@@ -538,8 +655,8 @@ static void draw_chart(App *a) {
         if (*p<128) width+=a->map_widths[*p];
     chart_text(&c,width<220 ? (244-width)/2 : 10,35,236,title);
     unsigned note=a->note_edit ? chart_note(a,a->note_col,a->note_row) : chart_note(a,a->map_x,a->map_y);
-    int dest=chart_destination(a,a->chart_hover_x,a->chart_hover_y);
-    if (dest<0) dest=chart_destination(a,a->map_y,a->map_x);
+    ChartRoute route=chart_route(a,a->chart_hover_x,a->chart_hover_y);
+    if (!route.kind) route=chart_route(a,a->map_y,a->map_x);
     if (a->note_edit) {
         char line[48];
         snprintf(line,sizeof line,"%s  %s_",*a->map_result?a->map_result:"TEXT",a->note_text);
@@ -553,16 +670,10 @@ static void draw_chart(App *a) {
         chart_text(&c,9,360,240,visible);
     } else if (!*a->map_result && note<chart_total(a))
         chart_text(&c,9,360,240,chart_at(a,note)->label);
-    else if (!*a->map_result && dest>=0 && gd_text(&a->game,621+dest,title,sizeof title)) {
-        for (char *p=title;*p;++p) if (*p=='#') *p=' ';
-        chart_text(&c,9,360,240,(unsigned)dest==a->level ? "BLOOD O' THE VINE  STAIRS" : title);
-    }
+    else if (!*a->map_result && route.kind) chart_route_caption(&c,route);
     else if (!strncmp(a->map_result,"Maps/",5)) chart_text(&c,8,360,240,a->map_result);
     else chart_text(&c,9,360,239,*a->map_result ? a->map_result : "CLICK TO EDIT   ARROWS PAN   P PRINT   M EXIT");
-    if (a->profile==PROFILE_ENHANCED) {
-        chart_arch(&c,(SDL_Rect){246,160,5,8});
-        chart_text(&c,254,159,316,"PASSAGE");
-    } else chart_text(&c,259,155,316,"NORTH UP");
+    if (a->profile!=PROFILE_ENHANCED) chart_text(&c,259,155,316,"NORTH UP");
     chart_text(&c,11,378,98,a->note_edit ? "SAVE" : "- / + ZOOM");
     if (a->note_edit && note<chart_total(a)) chart_text(&c,52,378,101,"REMOVE");
     chart_text(&c,165,378,233,a->note_edit ? "ESC CANCEL" : z==CHART_FIT ? "FIT" : z==1 ? "1X" : z==2 ? "2X" : "3X");
@@ -584,11 +695,11 @@ static bool print_chart(App *a) {
     if (h<336) h=336;
     SDL_Surface *raw=SDL_CreateSurface(w,h,SDL_PIXELFORMAT_ARGB8888);
     if (!raw) return false;
-    Chart c={a,raw->pixels,w,h,a->game.palettes[a->palette],1};
+    Chart c={a,raw->pixels,w,h,a->game.palettes[a->palette],1,false};
     chart_paper(&c);
     ChartGrid g={(w-116-CHART_DX*(ymin+ymax+1))/2,(h+16-CHART_DY*(xmin+xmax+1))/2,CHART_UNIT};
     chart_cells(&c,g,8,24,w-112,h-8,false);
-    chart_legend(&c,w-111,41);
+    chart_legend(&c,w-111,41,false);
     char title[128],stem[56];
     chart_area(a,title);
     chart_text(&c,12,10,w-62,title);

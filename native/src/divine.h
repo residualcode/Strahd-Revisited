@@ -54,7 +54,7 @@ static void divine_self(Campaign *party,unsigned caster,unsigned spell,SpellResu
             pc->divine=(DivineState){0};
             pc->spell_armor=pc->stoneskin=0;
             pc->haste_until=pc->blur_until=pc->scales_until=pc->shield_until=pc->slow_poison_until=0;
-            pc->negative_plane=false;
+            clear_plane(pc);
         }
     }
 }

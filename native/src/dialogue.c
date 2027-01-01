@@ -153,6 +153,10 @@ static bool interpret(Dialogue *dialogue, GameData *game, unsigned at, Campaign 
         case 13: /* Jump if an original flag is clear. */
             if (!operand(dialogue, &at, &arg) || arg >= 256
                 || !operand(dialogue, &at, &target) || target >= dialogue->count) return false;
+            /* Reopen the Castle question only. Both final answers must still
+               see flag 65 so the script skips the one-time key grant. */
+            if (dialogue->renew_cleric_offer && dialogue->text_id == 362 && op == 9 && arg == 65)
+                break;
             if (dialogue_flag(dialogue, arg) == (op == 9)) at = target;
             break;
         case 10:
@@ -331,7 +335,9 @@ static bool run_branch(Dialogue *dialogue, GameData *game, unsigned at, bool com
             retires |= e.kind == DIALOGUE_RETIRE_NPCS && e.argument == speaker;
         }
         unsigned reward = 0;
-        if (id == 2) {
+        if (id == 2 && next.renew_cleric_offer) {
+            if (!next.party || !campaign_flag(next.party,65) || next.drop_count) return false;
+        } else if (id == 2) {
             if (next.drop_count != 1 || next.drops[0] != 111 || !dialogue_flag(&next,65)) return false;
             reward = next.drops[0];
             next.drop_count = 0;

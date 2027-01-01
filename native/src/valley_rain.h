@@ -60,6 +60,9 @@ static void rain_streaks(const App *a,const Environment *env,const Atmosphere *f
             if (t<1.17f) water_glint(a,c,pixels,stride,x,y,high-5.22*t*t,124*field->rain,6);
         }
     }
+    /* Fade the highlight out before night, between clock ticks too. */
+    unsigned daylight=(unsigned)(256*atm_unit(1-2*env->air.darkness));
+    float contrast=1+.18f*(daylight/256.f)*atm_unit((.6f-field->rain)*2.5f);
     int radius=full ? 8 : 5;
     for (int j=-radius;j<=radius;j++) for (int i=-radius;i<=radius;i++) {
         int x=(int)c->x+i,y=(int)c->y+j;
@@ -112,7 +115,7 @@ static void rain_streaks(const App *a,const Environment *env,const Atmosphere *f
             }
             if (covered) continue;
             float alpha=weight*fade*(99+seed*.13f)*(1-.43f*field->night);
-            water_glint(a,c,pixels,stride,u,v,3.8*(1-t),alpha*atm_unit(8*t),7+seed%9);
+            water_streak(a,c,pixels,stride,u,v,3.8*(1-t),alpha*contrast*atm_unit(8*t),7+seed%9,daylight);
         }
     }
 }

@@ -15,7 +15,7 @@ void setup_macos_picker_menu(bool show);
 
 enum { WIDTH = 1160, HEIGHT = 760 };
 enum {
-    STRAHD_GAME, STONE_GAME, MEN_GAME, GAME_FIELD, GAME_PICK, GAME_PASTE, ADVANCED, ORIGINAL_FIELD, ORIGINAL_PICK, CHECK_DATA, CLASSIC, ENHANCED, GRAPHICS,
+    STRAHD_GAME, STONE_GAME, MEN_GAME, GAME_FIELD, GAME_PICK, GAME_PASTE, ADVANCED, ORIGINAL_FIELD, ORIGINAL_PICK, CHECK_DATA, CLASSIC, ENHANCED, OLD_WAYS, GRAPHICS,
     ADLIB, MT32, CM32L, ROM_FIELD, ROM_PICK, LIBRARY_FIELD, LIBRARY_PICK, QUICK, CREATE_PARTY, CANCEL, CONTINUE, CONTROLS
 };
 
@@ -27,7 +27,8 @@ static const SDL_FRect controls[CONTROLS] = {
     [GAME_PASTE] = {899, 155, 88, 38}, [ADVANCED] = {391, 201, 233, 27},
     [ORIGINAL_FIELD] = {391, 251, 594, 34}, [ORIGINAL_PICK] = {997, 251, 123, 34},
     [CHECK_DATA] = {950, 294, 170, 29},
-    [CLASSIC] = {391, 424, 358, 53}, [ENHANCED] = {761, 424, 359, 53},
+    [CLASSIC] = {391, 424, 211, 53}, [ENHANCED] = {612, 424, 211, 53},
+    [OLD_WAYS] = {833, 424, 287, 53},
     [GRAPHICS] = {904, 25, 216, 45},
     [ADLIB] = {391, 506, 235, 34}, [MT32] = {638, 506, 235, 34}, [CM32L] = {885, 506, 235, 34},
     [ROM_FIELD] = {391, 566, 594, 35}, [ROM_PICK] = {997, 566, 123, 35},
@@ -131,6 +132,7 @@ static bool secondary(const Setup *setup) {
 
 static bool enabled(const Setup *setup, int control) {
     if (control >= STRAHD_GAME && control <= MEN_GAME) return setup->games != NULL;
+    if (control == OLD_WAYS) return setup->games && !secondary(setup);
     if (control == GRAPHICS) return !secondary(setup);
     if (control == QUICK || control == CREATE_PARTY) return setup->games && setup->games->selected == GD_STONE;
     if (secondary(setup) && (control == ADVANCED || (control >= ADLIB && control <= LIBRARY_PICK))) return false;
@@ -235,7 +237,8 @@ static void path_row(SDL_Renderer *renderer, const Setup *setup, int id, const c
 
 static void profile_card(SDL_Renderer *renderer, const Setup *setup, int id, const char *title,
                          const char *description, ExperienceProfile profile) {
-    bool selected = setup->prefs->profile == profile;
+    bool selected = setup->prefs->old_ways ? id == OLD_WAYS :
+                    id != OLD_WAYS && setup->prefs->profile == profile;
     const SDL_FRect *r = &controls[id];
     surface(renderer,setup,id,selected,false);
     fill(renderer,r->x+14,r->y+17,10,10,selected ? gold : edge);
@@ -265,7 +268,8 @@ static void render_setup(SDL_Renderer *renderer, const Setup *setup) {
     if (setup->games) {
         fill(renderer,0,0,344,HEIGHT,panel);
         text(renderer,28,44,"MISTENGINE",4,paper);
-        text(renderer,28,92,"0.3.0-BETA.1 RC4",2,gold);
+        text(renderer,28,85,"V0.3.0-BETA.2",2,gold);
+        text(renderer,28,106,"KINGDOMS IN THE MIST",2,muted);
         line(renderer,28,124,316,124,brass);
         GdGameId id = setup->games->selected;
         button(renderer,setup,STRAHD_GAME,"STRAHD'S POSSESSION",id == GD_STRAHD,false);
@@ -306,8 +310,12 @@ static void render_setup(SDL_Renderer *renderer, const Setup *setup) {
         text(renderer,391,590,"F5 SAVES AND F9 RESTORES DURING PLAY.",2,muted);
         text(renderer,391,625,"EACH GAME KEEPS ITS OWN SAVES AND SETTINGS.",2,muted);
     } else {
-        profile_card(renderer,setup,CLASSIC,"CLASSIC","ORIGINAL LAYOUT AND MOUSE-DRIVEN CONTROLS",PROFILE_CLASSIC);
-        profile_card(renderer,setup,ENHANCED,"ENHANCED","WASD MOVEMENT AND FREE MOUSELOOK",PROFILE_ENHANCED);
+        profile_card(renderer,setup,CLASSIC,"CLASSIC","ORIGINAL RULES AND LAYOUT",PROFILE_CLASSIC);
+        profile_card(renderer,setup,ENHANCED,"ENHANCED","CONFIGURABLE GAMEPLAY",PROFILE_ENHANCED);
+        if (setup->games) {
+            profile_card(renderer,setup,OLD_WAYS,"THE OLD WAYS","EXPERIMENTAL - ENHANCED + BARD AND DRUID",PROFILE_ENHANCED);
+            text(renderer,548,408,"THE OLD WAYS USES SEPARATE SAVES. CHOOSE CLASSIC OR ENHANCED TO RETURN.",1,gold);
+        }
         text(renderer,391,487,"MUSIC",2,paper);
         button(renderer,setup,ADLIB,"ADLIB",setup->prefs->backend == MUSIC_ADLIB,false);
         button(renderer,setup,MT32,"MT-32",setup->prefs->backend == MUSIC_MT32,false);
@@ -598,8 +606,7 @@ static void validate(Setup *setup) {
         }
         setup->install_ok = true;
         if (setup->use_legacy_profile) {
-            setup->prefs->profile = preferences_read(setup->settings, game->directory, &setup->prefs->audio,
-                                                     &setup->prefs->graphics);
+            setup->prefs->profile = player_preferences_read(setup->settings,game->directory,setup->prefs);
             setup->use_legacy_profile = false;
         }
         feature_status(setup);
@@ -667,6 +674,7 @@ static int activate(Setup *setup, int id, const char *settings) {
     case STRAHD_GAME: case STONE_GAME: case MEN_GAME: {
         GameSetup *games = setup->games;
         invalidate(setup,SETUP_GAME);
+        games->old_ways = false;
         games->selected = id == STONE_GAME ? GD_STONE : id == MEN_GAME ? GD_MENZOBERRANZAN : GD_STRAHD;
         setup->prefs = &games->prefs[games->selected];
         setup->settings = games->settings[games->selected];
@@ -692,8 +700,23 @@ static int activate(Setup *setup, int id, const char *settings) {
     case CHECK_DATA:
         check_files(setup);
         break;
-    case CLASSIC: case ENHANCED:
+    case CLASSIC: case ENHANCED: case OLD_WAYS:
         setup->use_legacy_profile = false;
+        if (setup->games && !secondary(setup) && setup->games->old_ways != (id == OLD_WAYS)) {
+            GameSetup *g=setup->games;
+            if (!g->initialized) {
+                g->experimental=g->prefs[GD_STRAHD];
+                g->initialized=true;
+            }
+            g->old_ways=id==OLD_WAYS;
+            g->experimental.old_ways=true;
+            g->experimental.profile=PROFILE_ENHANCED;
+            invalidate(setup,SETUP_GAME);
+            setup->prefs=g->old_ways ? &g->experimental : &g->prefs[GD_STRAHD];
+            setup->settings=g->old_ways ? g->experimental_settings : g->settings[GD_STRAHD];
+            setup->save_failed=false;
+            check_files(setup);
+        }
         setup->prefs->profile = id == CLASSIC ? PROFILE_CLASSIC : PROFILE_ENHANCED;
         break;
     case ADLIB: case MT32: case CM32L:
@@ -777,7 +800,7 @@ static int handle_event(Setup *setup, SDL_Renderer *renderer, SDL_Event event, c
 static SetupResult run_setup(GameSetup *games, SetupPreferences *preferences, const char *settings, GameData *game,
                       const char *initial_error, bool use_legacy_profile) {
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return SETUP_ERROR;
-    SDL_Window *window = SDL_CreateWindow("MistEngine | Setup",WIDTH,HEIGHT,SDL_WINDOW_RESIZABLE);
+    SDL_Window *window = SDL_CreateWindow("MistEngine v0.3.0-beta.2 | Kingdoms in the Mist | Setup",WIDTH,HEIGHT,SDL_WINDOW_RESIZABLE);
     branding_window_icon(window);
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window,"software") : NULL;
     if (!renderer || !SDL_SetRenderLogicalPresentation(renderer,WIDTH,HEIGHT,SDL_LOGICAL_PRESENTATION_LETTERBOX)) {

@@ -7,6 +7,10 @@ typedef struct {
     unsigned area,profile,width,height,refresh;
     int vsync;
     char backend[24];
+    unsigned participants,lights,rain,hostiles;
+    Uint64 join;
+    double x,y,yaw,pitch;
+    char graphics[FX_COUNT+1];
 } FrameTiming;
 
 typedef struct {
@@ -24,12 +28,13 @@ static int compare_interval(const void *a,const void *b) {
 /* Calculate rolling figures at export time, never while playing. */
 static void export_frames(const FrameHistory *history,const char *path,const char *original) {
     Uint64 first=history->number>FRAME_HISTORY ? history->number-FRAME_HISTORY : 0;
-    size_t size=384*(size_t)(history->number-first)+512;
+    size_t size=640*(size_t)(history->number-first)+512;
     char *text=malloc(size);
     if (!text) return;
     size_t used=snprintf(text,size,
         "frame,elapsed_us,profile,area,backend,width,height,hz_x100,vsync,input_us,simulation_us,actors_us,"
-        "draw_us,world_us,scene_us,upload_us,submit_us,present_us,limit_us,return_interval_us,fps120,p95_us,p99_us\n");
+        "draw_us,world_us,scene_us,upload_us,submit_us,present_us,limit_us,return_interval_us,fps120,p95_us,p99_us,"
+        "loop_us,participants,join_us,lights,rain_pct,hostiles,x,y,yaw,pitch,graphics\n");
     Uint64 intervals[FRAME_WINDOW]={0},last=0,sum=0;
     for (Uint64 i=first;i<history->number;i++) {
         const FrameTiming *t=&history->sample[i%FRAME_HISTORY];
@@ -48,14 +53,17 @@ static void export_frames(const FrameHistory *history,const char *path,const cha
         qsort(sorted,n,sizeof(*sorted),compare_interval);
 #define FRAME_US(dt) ((unsigned long long)((dt)/1000))
         int len=snprintf(text+used,size-used,
-            "%llu,%llu,%u,%u,%s,%u,%u,%u,%d,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%u,%llu,%llu\n",
+            "%llu,%llu,%u,%u,%s,%u,%u,%u,%d,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%u,%llu,%llu,"
+            "%llu,%u,%llu,%u,%u,%u,%.5f,%.5f,%.6f,%.6f,%s\n",
             (unsigned long long)i,FRAME_US(t->begin-history->origin),t->profile,t->area,t->backend,
             t->width,t->height,t->refresh,t->vsync,FRAME_US(t->input-t->begin),
             FRAME_US(t->simulation-t->input),FRAME_US(t->actors),FRAME_US(t->render-t->simulation),
             FRAME_US(t->world),FRAME_US(t->scene),FRAME_US(t->upload-t->render),
             FRAME_US(t->submit-t->upload),FRAME_US(t->present-t->submit),FRAME_US(t->end-t->present),
             FRAME_US(interval),sum ? (unsigned)(n*1000000000ULL/sum) : 0,
-            FRAME_US(sorted[n ? (95*n-1)/100 : 0]),FRAME_US(sorted[n ? (99*n-1)/100 : 0]));
+            FRAME_US(sorted[n ? (95*n-1)/100 : 0]),FRAME_US(sorted[n ? (99*n-1)/100 : 0]),
+            FRAME_US(t->end-t->begin),t->participants,FRAME_US(t->join),t->lights,t->rain,
+            t->hostiles,t->x,t->y,t->yaw,t->pitch,t->graphics);
 #undef FRAME_US
         if (len<=0 || (size_t)len>=size-used) { free(text); return; }
         used+=len;

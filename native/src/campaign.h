@@ -51,7 +51,7 @@ typedef enum {
     CREATE_MAGE_THIEF_FIGHTER, CREATE_THIEF_FIGHTER_MAGE, CREATE_THIEF_MAGE_FIGHTER,
     CREATE_FIGHTER_CLERIC_MAGE, CREATE_MAGE_FIGHTER_CLERIC, CREATE_MAGE_CLERIC_FIGHTER,
     CREATE_CLERIC_FIGHTER_MAGE, CREATE_CLERIC_MAGE_FIGHTER, CREATE_THIEF_FIGHTER_CLERIC,
-    CREATION_CLASSES
+    CREATE_BARD, CREATE_DRUID, CREATION_CLASSES
 } CreationClass;
 #define CAMPAIGN_SECONDS_PER_HOUR 60.0
 #define CAMPAIGN_TICK_SECONDS (CAMPAIGN_SECONDS_PER_HOUR / 1080)
@@ -85,6 +85,9 @@ typedef struct {
     bool invisible; /* C+a88b sets the flag on the caster. */
     uint64_t magic_until[PARTY_HANDS], draw_until[2], drain_until;
     unsigned draw_bonus[2], drain_hp;
+    /* Zero derives the current Original score. After drain only,
+       preserve a differing D+10A byte plus one (THAC0 zero is valid). */
+    uint8_t retained_thac0;
     unsigned strength_loss;
     uint64_t strength_recovery; /* D+21ace, distinct from Vampiric Touch and Draw. */
     uint64_t shield_until, scales_until;
@@ -94,11 +97,49 @@ typedef struct {
     unsigned conditions;
     bool haunted; /* DOS 0040. Derived on entry/load, independent of ailments. */
     bool negative_plane, drained_fatal;
+    /* Zero deadline is the DOS one-hit ward. Mode belongs to the cast. */
+    uint64_t plane_until;
+    bool plane_spent;
+    bool just_died; /* Transient damage edge, never loaded. */
     int base_armor_class;
     uint32_t identified;
     int16_t inventory[CAMPAIGN_SLOTS];
+    uint64_t verse_until, verse_ready;
+    uint8_t form, spent_forms;
 } CampaignMember;
 
+/* Neither creator ordinal nor disk tag. Never shift or index by this code. */
+enum { DRUID_ID=0x44, DRUID_CAP=12, TRUE_NEUTRAL=3 };
+enum { HUMAN_SHAPE, WOLF_SHAPE, RAVEN_SHAPE, ADDER_SHAPE };
+static inline bool druid(const CampaignMember *pc) {
+    return pc->classes[0]==DRUID_ID && pc->classes[1]==255 && pc->classes[2]==255;
+}
+static inline const char *shape_name(unsigned form) {
+    static const char *const names[]={"NORMAL","WOLF","RAVEN","ADDER"};
+    return form<=ADDER_SHAPE ? names[form] : "UNKNOWN";
+}
+enum { BARD_ID=0x42, VERSE_DURATION=180, VERSE_COOLDOWN=540 };
+static inline bool bard(const CampaignMember *pc) {
+    return pc->classes[0]==BARD_ID && pc->classes[1]==255 && pc->classes[2]==255;
+}
+static inline unsigned bard_tier(unsigned spell) {
+    switch (spell) {
+        case SPELL_LIGHT: case SPELL_MAGIC_MISSILE: return 2;
+        case SPELL_BLUR: return 5;
+        case SPELL_SLOW: return 8;
+        default: return 0;
+    }
+}
+static inline unsigned bard_slots(unsigned level,unsigned tier) {
+    unsigned first=2+3*tier;
+    return tier<3 && level>=first && level<=20 ? 1+(level>=first+4) : 0;
+}
+
+enum { PLANE_TICKS = 6*1080 };
+static inline void clear_plane(CampaignMember *pc) {
+    pc->negative_plane=pc->plane_spent=false;
+    pc->plane_until=0;
+}
 enum { DISEASED = 0x400, POISONED = 0x800, PARALYZED = 0x1000 };
 /* CODE.2 +120fa edits current DEX on slot 20 transfers. Derive the
    equipped point so loading and repeated exchanges cannot apply it twice. */
@@ -129,6 +170,7 @@ typedef struct {
 
 typedef struct {
     bool active, arrived;
+    bool strahd_wrath_awakened; /* Narrative once flag. No DOS quest or encounter semantics. */
     uint32_t random;
     CampaignMember party[PARTY_CAPACITY];
     /* The occupied prefix has exactly two founders (ID zero).
@@ -166,6 +208,36 @@ static inline unsigned campaign_size(const Campaign *campaign) {
     return size;
 }
 
+static inline bool druid_party(const Campaign *c) {
+    for (unsigned i=0;i<campaign_size(c);i++) if (druid(c->party+i)) return true;
+    return false;
+}
+static inline bool bard_party(const Campaign *c) {
+    for (unsigned i=0;i<campaign_size(c);i++) if (bard(c->party+i)) return true;
+    return false;
+}
+static inline bool verse_active(const Campaign *c) {
+    for (unsigned i=0;i<campaign_size(c);i++) {
+        const CampaignMember *p=c->party+i;
+        if (p->verse_until>c->combat_tick && bard(p) && campaign_participates(p)) return true;
+    }
+    return false;
+}
+static inline void stop_verse(Campaign *c) {
+    for (unsigned i=0;i<campaign_size(c);i++) c->party[i].verse_until=0;
+}
+
+/* CODE.2 +ccf4, D040. Vacancies are outside the compact roster.
+   Native death is zero HP. Haunting is derived from the current area. */
+static inline bool campaign_defeated(const Campaign *campaign) {
+    if (!campaign->active) return false;
+    for (unsigned i=0;i<campaign_size(campaign);++i) {
+        const CampaignMember *pc=campaign->party+i;
+        if (pc->hp>0 && !(pc->conditions & PARALYZED) && !pc->haunted) return false;
+    }
+    return true;
+}
+
 bool campaign_template(const GameData *game, unsigned id, CampaignMember *out);
 
 typedef struct {
@@ -187,21 +259,32 @@ bool campaign_supported_companion(unsigned id);
 unsigned campaign_decline_flag(unsigned id);
 bool campaign_recruit_available(const Campaign *campaign, unsigned id);
 
+/* Transient source of a one-point reduction in the melee requirement. */
+typedef enum { FOCUS_NONE, FOCUS_FIGHTER, FOCUS_RANGER } WarriorFocus;
 typedef struct {
     bool usable;
     unsigned dice, sides, per_die, recovery;
     int strength_damage, weapon_modifier;
+    WarriorFocus focus; /* Candidate only. Resolve against current load. */
 } CampaignHand;
 
 typedef enum { ATTACK_UNUSABLE, ATTACK_RECOVERING, ATTACK_MISS, ATTACK_HIT } CampaignAttackStatus;
 typedef struct { unsigned char values[8]; } DamageDice;
 int campaign_damage_roll(Campaign *, unsigned, unsigned, int, int, DamageDice *);
+typedef struct {
+    uint8_t cls, level, base, prayer, poison_guard;
+} SaveChoice;
 /* Ephemeral resolution evidence. Never serialized or consulted to choose a roll. */
 typedef struct {
     int member, roll, thac, ac, target, str_hit, strength, weapon, load, bonus;
-    int accessory, bless, aid, prayer, blur, slow, absorbed;
+    int accessory, bless, aid, prayer, blur, slow, absorbed, magic_damage;
     int dice, sides, per_die, raw, recovery, saves[5], thresholds[5];
+    SaveChoice choices[5];
+    unsigned drain_slot, old_level, old_xp;
+    bool plane_block, plane_discharge, contact_protected;
+    int old_max_hp;
     DamageDice rolls;
+    WarriorFocus focus;
     bool blocked, hit, resisted, automatic;
 } CombatMath;
 int campaign_strike_observed(Campaign *,const GameData *,int,bool,unsigned,bool,int *,CombatMath *);
@@ -244,6 +327,11 @@ bool campaign_begin(Campaign *campaign, GameData *game, uint32_t seed);
 bool campaign_begin_fresh(Campaign *campaign, GameData *game,
                           const CampaignMember party[CAMPAIGN_FOUNDERS], uint32_t seed);
 const uint8_t *campaign_creation_slots(CreationClass profession);
+static inline unsigned nature_save(const CampaignMember *pc,unsigned target) {
+    return druid(pc) ? (target>2 ? target-2 : 1) : target;
+}
+bool druid_save_valid(const GameData *,const CampaignMember *);
+bool bard_save_valid(const GameData *,const CampaignMember *);
 bool campaign_founder_valid(const GameData *game, const CampaignMember *member);
 bool campaign_creation_alignment(CreationClass profession, unsigned alignment);
 bool campaign_creation_class(const GameData *game, unsigned race, CreationClass profession);
@@ -304,8 +392,14 @@ bool campaign_class_permits(const GameData *game,const CampaignMember *pc,int ty
 EquipmentFit campaign_equipment_fit(const GameData *game, const CampaignMember *before,
                                     const CampaignMember *after);
 /* Explicit hand launches use projectile contact, outside melee THAC0. */
+/* Stock OBJECTS groups 13 and 15, plus the oil flask at C+23f50.
+   Keep the hand policy bounded to the installed definitions. */
+static inline bool campaign_loose_throw(int type) {
+    return type==57 || type==58 || type==65 || type==88 || type==164 || type==292;
+}
+static inline bool campaign_fragment(int type) { return type>=97 && type<=100; }
 static inline bool campaign_projectile(int type) {
-    return type==49 || type==91 || type==MAGIC_STONE || type==48 || type==46
+    return campaign_loose_throw(type) || type==49 || type==91 || type==MAGIC_STONE || type==48 || type==46
         || type==47 || type==87 || type==89 || type==90;
 }
 unsigned campaign_hand_mask(const GameData *game, const CampaignMember *member);
@@ -314,6 +408,7 @@ int campaign_defense(const Campaign *,const GameData *,const CampaignMember *,Ar
 static inline int campaign_current_ac(const Campaign *c,const GameData *g,const CampaignMember *pc) {
     return campaign_defense(c,g,pc,&(ArmorParts){0});
 }
+int campaign_magic_damage(const GameData *,int);
 int campaign_melee_preview(const Campaign *,const GameData *,const CampaignMember *,CampaignHand,CombatMath *);
 int campaign_armor_class(const GameData *game, const CampaignMember *member);
 bool campaign_belt_container(unsigned type);
@@ -334,11 +429,13 @@ void campaign_finish(Campaign *campaign);
 void campaign_advance_time(Campaign *campaign, double seconds);
 bool campaign_party_alive(const Campaign *campaign);
 unsigned campaign_thac0(const CampaignMember *member);
+unsigned campaign_effective_thac0(const GameData *game,const CampaignMember *member);
 int campaign_strength_attack(const GameData *game, const CampaignMember *member);
 int campaign_strength_damage(const GameData *game, const CampaignMember *member);
 uint32_t campaign_next_level_xp(const GameData *game, const CampaignMember *member, unsigned class_slot);
 unsigned campaign_share_experience(Campaign *campaign, const GameData *game, unsigned reward);
 unsigned campaign_award_experience(Campaign *campaign, const GameData *game, unsigned type);
+unsigned campaign_save_choice(const GameData *, const CampaignMember *, CampaignSave, SaveChoice *);
 unsigned campaign_save_target(const GameData *game, const CampaignMember *member, CampaignSave kind);
 bool campaign_swap_slots(Campaign *campaign, unsigned first, unsigned second);
 void campaign_swap_members(Campaign *campaign);
@@ -381,9 +478,17 @@ bool campaign_control_spell(unsigned spell);
 bool campaign_aimed_spell(unsigned spell);
 bool campaign_spell_supported(unsigned spell);
 bool campaign_plan_spell(const GameData *game, CampaignMember *member, unsigned spell, int change);
+bool campaign_mage_blocked(const GameData *game, const CampaignMember *member);
 CampaignCast campaign_spell_status(const GameData *game, const Campaign *campaign, unsigned caster, unsigned spell);
+CampaignCast campaign_pending_status(const GameData *game, const Campaign *campaign, unsigned caster, unsigned spell);
 CampaignCast campaign_scroll_status(const GameData *game, const Campaign *party, unsigned caster,
                                     unsigned slot, unsigned spell);
+/* Use a private draft until every requested ground placement succeeds. */
+CampaignCast campaign_cast_draft(Campaign *party,const GameData *game,unsigned caster,unsigned scroll_slot,
+                                 unsigned spell,int target,bool party_identify,SpellResult *result,
+                                 PartyTransfer *overflow);
+CampaignCast campaign_cast_pending(Campaign *party,const GameData *game,unsigned caster,unsigned scroll_slot,
+                                   unsigned spell,int target,bool party_identify,SpellResult *result);
 CampaignCast campaign_cast_scroll(Campaign *party, const GameData *game, unsigned caster, unsigned slot,
                                   unsigned spell, int target, SpellResult *result);
 CampaignCast campaign_cast_spell(Campaign *campaign, const GameData *game, unsigned caster,
@@ -392,6 +497,7 @@ CampaignCast campaign_cast_spell(Campaign *campaign, const GameData *game, unsig
 unsigned campaign_recovery_days(const Campaign *campaign);
 unsigned campaign_spell_rest_minutes(const Campaign *campaign);
 enum { CAMPAIGN_DAY_MINUTES = 24*60 };
+void druid_full_rest(Campaign *,unsigned);
 unsigned campaign_rest_spells(Campaign *campaign, unsigned minutes);
 typedef struct {
     unsigned elapsed, mage_end, prayer[PARTY_CAPACITY], casts;

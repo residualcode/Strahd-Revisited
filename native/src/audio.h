@@ -58,6 +58,9 @@ typedef struct {
     unsigned gain, tempo;
     struct RolandMusic *roland;
     bool device_initialized, enabled, effects_muted, music_muted, music_unavailable, needs_flush;
+    /* Environmental op 6 lives on the main thread only. */
+    uint64_t score_deadline;
+    unsigned score_target, score_remaining;
     unsigned effects_volume, music_volume, music_track, music_sequence, music_fade;
     AudioTrace *trace;
     AudioRequest requests[2];
@@ -108,6 +111,7 @@ void audio_stop(Audio *audio);
 void audio_mute_effects(Audio *audio, bool mute);
 void audio_controls(Audio *audio, unsigned gain, unsigned tempo);
 void audio_proximity(Audio *audio, const GameData *game, unsigned distance);
+bool audio_defer_score(Audio *audio, unsigned track);
 bool audio_select_music(Audio *audio, const GameData *game, unsigned track);
 bool audio_select_sequence(Audio *audio, const GameData *game, unsigned track, unsigned sequence);
 void audio_cancel_speech(Audio *audio);

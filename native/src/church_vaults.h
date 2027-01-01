@@ -53,9 +53,22 @@ static void yard_block(RoofFrame *r,const SceneCamera *c,RoofFace f,float x,floa
     }
 }
 
-static void family_vault(RoofFrame *r,const SceneCamera *c,float x,float y,unsigned i) {
+/* Offset each eave from the actual wall plane. For a hip, keep a
+   centred ridge along the longer axis instead of stretching the pitch. */
+static void vault_course(RoofFrame *r,const SceneCamera *c,RoofFace f,float x,float y,
+                         float ex,float ey,float z,float h,float base,float top) {
+    for (int k=0;k<4;k++) {
+        float dx=k==0 ? 1 : k==2 ? -1 : 0,dy=k==1 ? 1 : k==3 ? -1 : 0;
+        f.shade=k==0 ? .8f : k==1 ? 1.12f : k==2 ? .98f : .68f;
+        f.height=h-z;
+#define HIP(w,s,v) (RoofVertex){x+(dx-s*dy)*(ex+w),y+(dy+s*dx)*(ey+w),v,s*(w+(dx?ey:ex)),v-z}
+        roof_face(r,c,f,HIP(base,-1,z),HIP(base,1,z),HIP(top,1,h),HIP(top,-1,h));
+#undef HIP
+    }
+}
+
+static void family_vault(RoofFrame *r,const SceneCamera *c,float x,float y,float ex,float ey,unsigned i) {
     float dx=x-c->x,dy=y-c->y;
-    if (fabsf(dx*r->dy-dy*r->dx)>2*(dx*r->dx+dy*r->dy)+10) return;
     RoofFace stone={.material=ASHLAR,.shade=1},slate={.material=TILE,.colour=2,.weathered=true,.stack=-100};
     RoofFace relief={.material=VAULT,.shade=1,.age=i};
     unsigned house=vault_house[i];
@@ -65,48 +78,48 @@ static void family_vault(RoofFrame *r,const SceneCamera *c,float x,float y,unsig
         relief.colour=1;
         stone.colour=2;
     }
-    church_course(r,c,stone,x,y,1.5f,1.65f,2.50f,2.61f);
-    yard_block(r,c,relief,x,y,2.48f,2.48f,1.65f,2.17f);
-    church_course(r,c,stone,x,y,2.17f,2.27f,2.48f,2.62f);
+    vault_course(r,c,stone,x,y,ex,ey,WALL_HEIGHT,1.65f,2.50f,2.61f);
+    yard_block(r,c,relief,x,y,ex+2.48f,ey+2.48f,1.65f,2.17f);
+    vault_course(r,c,stone,x,y,ex,ey,2.17f,2.27f,2.48f,2.62f);
     stone.colour=0;
     if (r->polish ? house==LOST : i%2==0) {
         if (r->polish) {
             /* Lower hip with the crown broken away. Unequal remnants of
                the coping sit on the narrow slate ledge. */
-            church_course(r,c,slate,x,y,2.27f,2.94f,2.62f,.72f);
-            church_course(r,c,stone,x,y,2.94f,3.04f,.72f,0);
+            vault_course(r,c,slate,x,y,ex,ey,2.27f,2.94f,2.62f,.72f);
+            vault_course(r,c,stone,x,y,ex,ey,2.94f,3.04f,.72f,0);
             yard_block(r,c,stone,x-.31f,y,.33f,.54f,2.976f,3.13f);
             yard_block(r,c,stone,x+.22f,y+.09f,.19f,.32f,3,3.07f);
         } else {
-            church_course(r,c,slate,x,y,2.27f,3.18f,2.62f,1.17f);
-            church_course(r,c,stone,x,y,3.18f,3.32f,1.17f,1.20f);
-            church_course(r,c,slate,x,y,3.32f,3.52f,1.20f,0);
+            vault_course(r,c,slate,x,y,ex,ey,2.27f,3.18f,2.62f,1.17f);
+            vault_course(r,c,stone,x,y,ex,ey,3.18f,3.32f,1.17f,1.20f);
+            vault_course(r,c,slate,x,y,ex,ey,3.32f,3.52f,1.20f,0);
             if (i==2 || i==4) grave_cross(r,c,x,y,3.46f,-.08f);
         }
     } else {
         for (int sign=-1;sign<=1;sign+=2) {
-            float end=y+sign*2.49f;
+            float end=y+sign*(ey+2.49f);
             if (r->polish && sign<0 && (i==1 || i==2)) {
                 const char *arms=SDL_getenv("MIST_CHURCH_SEALS");
                 relief.detail=!arms || strcmp(arms,"0");
             } else relief.detail=0;
             RoofVertex apex={x,end,3.43f,0,1.78f};
             if ((c->y-end)*sign>0)
-                roof_face(r,c,relief,(RoofVertex){x-2.602f,end,2.27f,-2.51f,.62f},
-                          (RoofVertex){x+2.602f,end,2.27f,2.51f,.62f},apex,apex);
-            float eave=x+sign*2.69f;
+                roof_face(r,c,relief,(RoofVertex){x-ex-2.602f,end,2.27f,-2.51f,.62f},
+                          (RoofVertex){x+ex+2.602f,end,2.27f,2.51f,.62f},apex,apex);
+            float eave=x+sign*(ex+2.69f);
             slate.shade=sign<0 ? .98f : .72f;
-            roof_face(r,c,slate,(RoofVertex){eave,y-2.63f,2.23f,0,0},(RoofVertex){eave,y+2.63f,2.23f,5.26f,0},
-                      (RoofVertex){x,y+2.63f,3.43f,5.26f,2.94f},(RoofVertex){x,y-2.63f,3.43f,0,2.94f});
+            roof_face(r,c,slate,(RoofVertex){eave,y-ey-2.63f,2.23f,0,0},(RoofVertex){eave,y+ey+2.63f,2.23f,5.26f+2*ey,0},
+                      (RoofVertex){x,y+ey+2.63f,3.43f,5.26f+2*ey,2.94f},(RoofVertex){x,y-ey-2.63f,3.43f,0,2.94f});
         }
         if (r->polish && house==HOUSE) {
-            yard_block(r,c,stone,x,y-2.37f,.17f,.17f,3.36f,3.6f);
-            church_course(r,c,slate,x,y-2.37f,3.6f,3.99f,.21f,0);
-        } else grave_cross(r,c,x,y-2.38f,3.33f,i==3 ? -.12f : 0);
+            yard_block(r,c,stone,x,y-ey-2.37f,.17f,.17f,3.36f,3.6f);
+            church_course(r,c,slate,x,y-ey-2.37f,3.6f,3.99f,.21f,0);
+        } else grave_cross(r,c,x,y-ey-2.38f,3.33f,i==3 ? -.12f : 0);
     }
     if (dx*dx+dy*dy>625) return;
     for (int a=-1;a<=1;a+=2) for (int b=-1;b<=1;b+=2) {
-        float u=x+2.29f*a,v=y+2.29f*b;
+        float u=x+(ex+2.29f)*a,v=y+(ey+2.29f)*b;
         if (a*(c->x-u)<-.4f && b*(c->y-v)<-.4f) continue;
         yard_block(r,c,stone,u,v,.267f,.267f,0,1.59f);
         church_course(r,c,stone,u,v,1.59f,1.73f,.314f,.238f);

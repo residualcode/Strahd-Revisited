@@ -1,35 +1,104 @@
-# MistEngine
+# MistEngine · Kingdoms in the Mist
 
-**Ravenloft: Strahd's Possession Revisited** · *The Land Is Watching*
+[**Download Beta 2**](https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.3.0-beta.2) · [Install](INSTALL.md) · [Full changelog](CHANGELOG.md) · [DOS archaeology](#dos-archaeology) · [Films and screenshots](#the-land-is-watching)
 
-[**Download the public beta · v0.3.0-beta.1**](https://github.com/residualcode/Strahd-Revisited/releases/tag/v0.3.0-beta.1) · [Setup](#getting-started) · [Controls](#controls) · [Films](#the-land-is-watching) · [Screenshots](#screenshots)
-
-In 1994, a wooden sign pointed the way to Barovia. If you remember that road, you can walk it again. MistEngine runs the original DOS adventure natively on Apple silicon and, experimentally, Windows x64. **You need your own installed game and CD files.** Choose Classic for the 4:3 interface or Enhanced for widescreen and optional weather.
+You can walk back into Barovia with the party you saved in Beta 1. Or you can turn over two new cards.
 
 <p align="center">
-  <a href="https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-Evolution-of-Barovia.mp4">
+  <a href="docs/media/beta2/cards.png">
     <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/screenshots/rain.png">
-      <img src="docs/media/preview/barovia.gif" width="640" alt="The same village square gains clouds, mist, roofs and timber framing. Rain gathers on the paving beside a lone villager.">
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/beta2/cards.png">
+      <img src="docs/media/beta2/cards.gif" width="720" alt="The Bard and Druid cards rise in turn against a moonlit skyline. Choose 7 for Bard or 8 for Druid.">
     </picture>
   </a>
 </p>
 
-*One view of Barovia through successive engine builds.* [Still image](docs/media/screenshots/rain.png) · [Download the silent MP4 · 0:25](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-Evolution-of-Barovia.mp4)
+*The Old Ways · Two new class cards from MistEngine, animated for this guide.* [Still image](docs/media/beta2/cards.png)
+
+MistEngine plays **Ravenloft: Strahd’s Possession**, **Stone Prophet** and **Menzoberranzan** natively. Bring your own supported DOS installation. This unofficial fan project includes no commercial game data or Roland ROMs.
 
 ## Downloads
 
-- [**macOS ARM64**](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/MistEngine-v0.3.0-beta.1-macos-arm64.zip) · Apple silicon, macOS 27.2 or newer. Ad hoc signed, without Developer ID or notarization. Finder launch after download remains unverified.
-- [**Windows x64**](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/MistEngine-v0.3.0-beta.1-windows-x64.zip) · Experimental cross-build. Architecture and dependencies checked. Native playtesting of this package is pending.
-- [Matching source ZIP](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/MistEngine-v0.3.0-beta.1-source.zip) · [SHA-256 checksums](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/SHA256SUMS.txt) · [Release notes](RELEASE-NOTES.md) · [Changelog](CHANGELOG.md)
+**Upgrading from Beta 1?** Close the game and [back up the entire 0.3 folder](UPGRADING.md) before launching. Keep the older player. It may reject new saves or settings.
 
-Choose one player ZIP. The films are optional.
+| Beta 2 | What to expect |
+| --- | --- |
+| [**macOS · Apple silicon**](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.2/MistEngine-v0.3.0-beta.2-macos-arm64.zip) | macOS 27.2 or newer. Ad hoc signed, without notarization. Hands-on launch and device testing remain open. |
+| [**Windows · x64**](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.2/MistEngine-v0.3.0-beta.2-windows-x64.zip) | **Experimental cross-build.** Native verification of this package, including migration and rollback, is pending. |
+| [Source archive](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.2/MistEngine-v0.3.0-beta.2-source.zip) | [Build instructions](BUILDING.md) and [third-party notices](THIRD-PARTY-NOTICES.md) |
+
+[SHA-256 checksums](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.2/SHA256SUMS.txt) · [Release notes](RELEASE-NOTES.md) · [Known issues](KNOWN-ISSUES.md)
+
+## Two new founders
+
+In Setup choose **Strahd’s Possession → The Old Ways**. Pick **Create Characters → Foresee**, then Human or Half-Elf. Turn to the last class page. The two new cards are on the upper row.
+
+| Card | Try this |
+| --- | --- |
+| **7 · Bard** | Give the Bard an unidentified weapon in the right hand and press **N**. Before a dangerous fight, **Y** starts Steady Verse to help the party resist paralysis. |
+| **8 · Druid** | Reach level seven, then press **H** to take the shape of a Wolf, Raven or Adder. Change back before you need to cast a healing spell. |
+
+[The Old Ways](THE-OLD-WAYS.md) is experimental and uses separate saves. Select it again in Setup to return to that party.
+
+## DOS archaeology
+
+Why does a **Long Sword +2** miss more often than a plain sword? In the DOS melee routine we tested, the enchantment raises the number you have to roll. We tried every face of the die against the same target.
+
+<p align="center">
+  <a href="docs/media/beta2/sword.png">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/beta2/sword.png">
+      <img src="docs/media/beta2/sword.gif" width="720" alt="In the same fight a plain sword hits on 8 or better. A +2 needs 10 in the DOS test and 6 with Improved Magical Weapons.">
+    </picture>
+  </a>
+</p>
+
+*Each square is one possible roll. The marker shows the lowest hit. In this example the plain sword hits 13 times out of 20, the enchanted sword 11, and the same enchanted sword with Improved Magical Weapons 15.* [Still image](docs/media/beta2/sword.png)
+
+The sword was only the beginning. [Read the field notes](ARCHAEOLOGY.md) on arrows with no damage die, the Thief who gets worse at picking locks, the crypt warning that comes too late and a corridor that shoots while you stand still.
+
+## Back with your old party
+
+- **Take a walk through the village.** Face a passer-by and press **E** in Enhanced. Ten villagers have 130 short remarks between them. Visit a house or check who’s waiting at the tavern.
+- **Look twice at a fight.** Press **L** in Enhanced to see why an attack missed, what the target resisted or how much health the hit actually cost. Pick individual rules in [Gameplay Options](GAMEPLAY-OPTIONS.md).
+- **Resume the Paladin quest.** If the Living Wall is already dead, return to its passage. The reward chamber also recognizes a completed handoff. Keep your save.
+
+## Choose an adventure
+
+| Game | Development status |
+| --- | --- |
+| Ravenloft: Strahd’s Possession | Primary development and human playtesting target. Selected assisted campaigns have reached the credits. |
+| Ravenloft: Stone Prophet | Experimental. Both endings have controlled test coverage. A normal campaign victory remains unverified. |
+| Menzoberranzan | Experimental. Native play has reached both ending films. Timing, spells and companions still need comparison. |
+
+## First trip to Barovia
+
+Extract the entire player archive into a fresh folder. Open **MistEngine.app** on Mac or **Play.cmd** on Windows. In Setup select Strahd’s Possession. Pick an experience.
+
+- **Classic** keeps the original-style 4:3 view and established rules. Some DOS differences remain.
+- **Enhanced** adds widescreen, mouse look, clearer dialogue and [thirteen gameplay choices](GAMEPLAY-OPTIONS.md). Try improved pursuit, change which multiclass score counts, or give a waiting companion a share of future XP.
+- **The Old Ways — Experimental** adds [Bard and Druid](THE-OLD-WAYS.md) to Enhanced character creation. Select it each session to return to its separate campaigns and settings.
+
+Browse to your installed DOS game and choose **Check Files**. Leave **AdLib** selected for music. The optional [Roland setup](INSTALL.md#optional-roland-music) requires a compatible Munt library and your own matching ROMs. Click **Save and Play**. Try **Quick Start** for the supplied party or **Create Characters** to choose your founders.
+
+## At the controls
+
+Move with **W / S** and strafe with **A / D**. Use **E** at a nearby door, **I** for inventory, **B** for the spellbook and **M** for the map. In Enhanced, **Tab** switches aim and pointer, **J** opens the journal and **L** shows the combat log. **F5 / F9** open Strahd save and load slots. [Controls, spells and picking up items](INSTALL.md#strahd-controls)
+
+## Where progress lives
+
+- macOS uses `~/Library/Application Support/MistEngine/0.3/Beta2`.
+- Windows uses `%APPDATA%\MistEngine\0.3\Beta2`.
+
+Classic and Enhanced share `strahd`. The Old Ways uses `old-ways`. The other games use `stone` and `men`. Each has its own `Saves` and `Settings`. Keep every notebook generation beside its matching save. [Backup and recovery](UPGRADING.md)
+
+## Films and screenshots from earlier builds
 
 ## The Land Is Watching
 
 Follow the sign past the wet cobbles to the warmth of the tavern. Look back across the rooftops as the storm breaks.
 
-**Lightning warning.** The preview flashes once per loop. [Still image](docs/media/forum/barovia-storm.png) · [Skip to gameplay](#two-ways-to-return-to-barovia)
+**Lightning warning.** The preview flashes once per loop. [Still image](docs/media/forum/barovia-storm.png) · [Skip to gameplay](#first-trip-to-barovia)
 
 <p align="center">
   <a href="https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-The-Land-Is-Watching.mp4">
@@ -43,14 +112,6 @@ Follow the sign past the wet cobbles to the warmth of the tavern. Look back acro
 [Download the MistEngine trailer · MP4 · 1:34](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-The-Land-Is-Watching.mp4) · [Film checksums](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/Film-SHA256SUMS.txt)
 
 The trailer and documentary contain lightning and thunder. Film links download video and may open a player in some browsers. The sound is original ambience, without dialogue or music.
-
-## Two ways to return to Barovia
-
-**Classic** keeps the familiar 4:3 view, the stone movement pad and the original-style inventory. Pick up an item with the pointer and click a slot to put it away. The aim is to preserve the artwork and feel of DOS. Timing and interface details can still differ.
-
-**Enhanced** opens the view to widescreen. Try mouse-look and smooth movement, or take the road one square at a time. Dialogue has clearer type, the automap has room for longer notes, and you can keep a personal journal.
-
-Both profiles use the same rules and native saves. Try the same party in each. In **Setup → Graphics**, Enhanced players can choose Original, Enhanced or Refined scenery. Original keeps the Enhanced controls. World quality runs from Low to Ultra. Advanced settings let you adjust forests, village roofs, dungeon lighting, fog and weather. Some effects need Refined scenery. Motion and lightning have separate controls.
 
 <p align="center">
   <a href="docs/media/forum/dungeon-torchlight.png">
@@ -126,47 +187,6 @@ Captured with the beta engine using a stock party and staged viewpoints. Classic
 
 </details>
 
-<a id="start-here"></a>
-
-## Getting started
-
-1. [Check the ZIP’s SHA-256](INSTALL.md#first-launch), then extract the entire folder. Back up any existing MistEngine saves before testing.
-2. Open **MistEngine.app** on macOS or **Play.cmd** on Windows. Keep the Windows executable, SDL3.dll and both WAV files together.
-3. In **Setup**, choose the game. Beside **Game Directory**, click **Browse**, select the [installed DOS folder](INSTALL.md#where-to-put-the-game-files) and click **Check Files**. Leave your original installation in place.
-4. Choose **Classic** or **Enhanced**, leave **AdLib** selected and click **Save and Play**. For Strahd, use **Quick Start** for the supplied party, create two new characters or load a native save.
-
-**Mac first launch.** Gatekeeper blocked a quarantined test copy. For an unverified developer warning, only after verifying and trusting your copy, use **System Settings → Privacy & Security → Open Anyway** for MistEngine alone. Keep protections enabled. Stop if the hash differs, macOS reports damage or malware, or the option is missing. [First-launch guide](INSTALL.md#apple-silicon)
-
-**Missing files?** Select the folder containing `CODE.2` and `RES0`. Keep the original `SAVE01` for Quick Start and supply the disc image or loose CD files. [Full requirements](INSTALL.md#original-game-files) · [Optional MT-32 or CM-32L music with Munt and your own Roland ROMs](INSTALL.md#optional-roland-music)
-
-**Saves and settings** live under `~/Library/Application Support/MistEngine/0.3` on Mac and `%APPDATA%\MistEngine\0.3` on Windows. Earlier 0.3 builds can share these folders. Keep notebooks with saves, rotate the six Strahd slots and [back up the entire folder](SAVE-COMPATIBILITY.md). DOS saves cannot be imported. Future compatibility is uncertain.
-
-<a id="strahd-controls"></a>
-
-## Controls
-
-During ordinary exploration in Strahd’s Possession, close any open panels first.
-
-| Action | Control |
-| --- | --- |
-| Move and turn | **W/S** forward and back, **A/D** strafe. Use the movement pad to turn. |
-| Grid steps | **G** toggles steps. **Home / Page Up** turn left and right on the grid. |
-| Mouse-look | **Tab** switches between aim and a free pointer. |
-| Interact | Aim and press **E**. **F** picks up a reachable item. |
-| Attack | **Space** tries the next usable attack. **Z/X** use individual hands. In Classic, right-click a hand. |
-| Inventory | **I** opens inventory. Inside it, **C** toggles the character sheet and **G** can drop an item. |
-| Automap and spells | **M** opens the map, then **T** adds a note at a selected square. **B** opens the spellbook. |
-| Enhanced journal | **J** opens the notebook. Save the game to keep your entries. |
-| Enhanced observation | Hold **C** to magnify the view to **2.5×**. Release to return. Change to **V** or Off under **Picture**. |
-| Pause and save | **P** in Classic or **Escape** in Enhanced pauses. **F5 / F9** open save and load slots when available. |
-
-In Enhanced, **Advanced graphics → World → Interaction assistance → Improved** targeting allows a small miss on a visible mechanism. Exact requires a precise aim. Reach and locks still matter.
-
-<a id="prepare-and-cast-a-spell"></a>
-<a id="pick-up-floor-items"></a>
-
-[Full controls](CONTROLS.md) · [Prepare a spell](INSTALL.md#prepare-and-cast-a-spell) · [Pick up floor items](INSTALL.md#pick-up-floor-items)
-
 ## Thirty-Two Years in the Mists
 
 The moment we kept coming back to was the return of two faces in the lower left. We’d been looking at a door, a torch and a stone ceiling. With the party portraits back, it felt like our adventure again.
@@ -186,22 +206,9 @@ The moment we kept coming back to was the return of two faces in the lower left.
 
 *With gratitude to the people who first brought Barovia to our screens.*
 
-## One engine, three adventures
+## Reporting problems
 
-**Ravenloft: Strahd's Possession** is the focus of this beta. **Ravenloft: Stone Prophet** and **Menzoberranzan** are experimental. Each has one quick-save and fewer interface options. Stone Prophet’s endings passed controlled tests, with a normal campaign victory unverified. Native play has reached both Menzoberranzan ending films, though combat and spell behaviour can differ from DOS. [Compatibility](COMPATIBILITY.md)
-
-<a id="what-changed-in-strahd"></a>
-<a id="known-limitations"></a>
-
-## Playing the beta
-
-Five assisted Strahd campaigns reached the credits. Independent completion remains unverified. Busy scenes can briefly stall. Some DOS details, uncommon spells and optional encounters still need testing. [Known issues](KNOWN-ISSUES.md)
-
-[Report a problem](https://github.com/residualcode/Strahd-Revisited/issues/new) with your OS, game edition, engine version, profile, steps, expected result and what happened. Check screenshots for spoilers and personal information. Keep a preceding save locally. Never post saves, logs, notebooks, game files or ROMs. [Reporting guide](BUG-REPORTING.md) · [Contributing](CONTRIBUTING.md)
-
-## Building from source
-
-Use the [matching source](https://github.com/residualcode/Strahd-Revisited/releases/download/v0.3.0-beta.1/MistEngine-v0.3.0-beta.1-source.zip), Python 3, a C99 compiler and SDL3 3.4.18 development files. The [build guide](BUILDING.md) covers Apple Clang on Apple silicon, CMake with a Windows resource compiler for x64, and the Zig cross-build. Game files are needed to play.
+In the project issue tracker, include the version, game and edition, operating system, experience, relevant rules and the shortest repeatable steps. Tell us what happened and what you expected. For a stall, mention the location and graphics settings. Leave out personal details, file paths, saves, notebooks, game files and ROMs.
 
 ## Credits and license
 

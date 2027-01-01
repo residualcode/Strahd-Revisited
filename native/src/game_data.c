@@ -573,6 +573,41 @@ bool gd_eyepatch(GameData *game, uint8_t **out) {
         && dialogue_art(game,31,256,257,out);
 }
 
+/* C+22be3 passes the type-10 event's panel directly to C+21db4.
+   C+21e41 adds the verse to panel 4 only. Its original hard breaks
+   fit the 192-pixel column without additional wrapping. */
+bool gd_herald(GameData *game, unsigned panel, uint8_t **out) {
+    uint8_t *page=NULL;
+    if (game->game_id!=GD_STRAHD || (panel!=4 && panel!=10) || !open_dialogue_archive(game)
+        || !dialogue_art(game,panel,320,400,&page)) return false;
+    if (panel==4) {
+        char verse[1024];
+        uint8_t *font=NULL, widths[128], key;
+        unsigned w,h;
+        if (!gd_text(game,879,verse,sizeof verse) || !verse[0] ||
+            !gd_decode_font(game,2,&font,widths,&w,&h,&key)) {
+            free(page);
+            return false;
+        }
+        unsigned x=64,y=32;
+        for (const unsigned char *ch=(const unsigned char *)verse; *ch; ++ch) {
+            if (*ch==1) { x=64; y+=18; continue; }
+            if (*ch>=128 || x+w>320 || y+h>400) {
+                free(font);
+                free(page);
+                return false;
+            }
+            const uint8_t *glyph=font+*ch*w*h;
+            for (unsigned j=0;j<h;++j) for (unsigned i=0;i<w;++i)
+                if (glyph[j*w+i]!=key) page[(y+j)*320+x+i]=glyph[j*w+i];
+            x+=widths[*ch];
+        }
+        free(font);
+    }
+    *out=page;
+    return true;
+}
+
 bool gd_barovia_sign(GameData *game, unsigned panel, uint8_t **out) {
     if (game->game_id!=GD_STRAHD || !open_dialogue_archive(game)) return false;
     /* Type 10 wall events select the two trade signs at C+22be3. */
@@ -1029,7 +1064,7 @@ void gd_free_map(GdMap *map) {
 
 unsigned gd_map_palette(const GameData *game, unsigned index) {
     /* Recovered per-level rendering rules from the inspected CODE.2.
-       Provenance and executable hash: research/reports/map-loader.md. */
+       Unknown levels fall back to palette four. */
     return index < sizeof(game->original.map_palettes) ? game->original.map_palettes[index] : 4;
 }
 

@@ -1,49 +1,26 @@
-# Installation and controls
+# Installing Kingdoms in the Mist
 
-[Original game files](#original-game-files) · [Saves](#settings-and-saves) · [Roland music](#optional-roland-music) · [Strahd controls](#strahd-controls) · [Spellcasting](#prepare-and-cast-a-spell) · [Floor items](#pick-up-floor-items)
+**Upgrading?** Read [Upgrading and rollback](UPGRADING.md) before first launch. Keep the old player, the entire data folder and your original game installation.
+
+[Game files](#original-game-files) · [Storage](#settings-and-saves) · [Roland music](#optional-roland-music) · [Controls](#strahd-controls) · [Spells](#prepare-and-cast-a-spell) · [Items](#pick-up-floor-items)
 
 ## First launch
 
-1. Download the [player ZIP and its checksum](RELEASE-NOTES.md#downloads) for your platform. You need a supported DOS installation of each adventure you want to play. No game data or ROMs are bundled.
-2. Compare the ZIP’s SHA-256 with the value in `SHA256SUMS.txt`. Use `shasum -a 256 FILE.zip` in Terminal on macOS or `Get-FileHash FILE.zip -Algorithm SHA256` in Windows PowerShell, replacing `FILE.zip` with the downloaded filename. Stop if the values differ.
-3. Extract the entire archive and launch the application as described below.
-4. In **Setup**, choose your adventure. Click **Browse** beside **Game Directory**, [select the installed game folder](#where-to-put-the-game-files) and click **Check Files**.
-5. Choose **Classic** or **Enhanced**. For Strahd, leave **AdLib** selected. Click **Save and Play** and try **Quick Start** for your first Strahd party.
+1. Choose a player archive for your platform. If you have the source archive, follow the [build guide](BUILDING.md). Check the ZIP against its accompanying SHA-256 manifest. In Terminal use `shasum -a 256 FILE.zip` or in PowerShell use `Get-FileHash FILE.zip -Algorithm SHA256`, substituting the archive name. Stop on a mismatch.
+2. Extract the entire ZIP into a new folder. Keep the documentation and licences with it.
+3. On **Apple silicon with macOS 27.2 or newer**, open **MistEngine.app**. The app has an ad hoc signature and no notarization. macOS can block it. If the system reports a problem, stop and check the package and its origin. Keep system protections enabled.
+4. On **Windows x64**, run **Play.cmd** from the extracted folder. Keep **MistEngine.exe**, **SDL3.dll**, **woodland-rain.wav** and **midnight-bell.wav** together. Native Windows acceptance is pending. See [platform limits](KNOWN-ISSUES.md#platform-limits).
+5. In **Setup** choose an adventure. For Strahd, select **Classic**, **Enhanced** or **The Old Ways**. The last choice is experimental. Select it explicitly on each visit. It has separate saves and settings. Select Classic or Enhanced for ordinary play.
+6. Use **Browse** beside **Game Directory** to select the installed DOS game folder. Choose **Check Files**. Leave **AdLib** selected for your first Strahd session. Choose **Save and Play**. If settings cannot be saved, cancel and check your storage before continuing.
+7. For Strahd, use **Quick Start** for the supplied party or **Create Characters** for your own. For Stone Prophet the **Quick Start** and **Create Party** buttons are in Setup. Quit fully before changing games.
 
-### Apple silicon
+## Where to put the game files
 
-On Apple silicon, use macOS 27.2 or newer. Open **MistEngine.app** in Finder. This beta is ad hoc signed, without a Developer ID signature or Apple notarization. macOS may block the first launch.
-
-If the warning says Apple cannot verify the developer, first check the source and SHA-256. Only if you trust this copy, open **System Settings → Privacy & Security**, scroll to **Security**, choose **Open Anyway** for MistEngine and confirm **Open**. If the option is unavailable, the file is reported damaged or malicious, or the checksum differs, stop. Keep system protections enabled. See [Apple’s first-launch guidance](https://support.apple.com/en-us/102445).
-
-### Windows x64
-
-Windows x64 is experimental. This build was cross-compiled and checked for architecture and dependencies. Native execution of this package is unverified. Extract the entire folder and run **Play.cmd**. Keep **MistEngine.exe**, **SDL3.dll** and both WAV files together.
-
-### Where to put the game files
-
-You can leave each DOS game where you installed it. MistEngine remembers the folder for each game when you click **Save and Play**. You only need the game you want to play.
-
-If you prefer to keep copies together, create a `game-data` folder beside the application. Copy each complete installation into a separate subfolder, preserving filenames and subfolders. Here are example folders to select in **Browse**.
-
-| Game | Example folder to select | Files to look for inside |
-| --- | --- | --- |
-| Strahd’s Possession | `game-data/Strahd` | `CODE.2`, `RES0`, `SAVE01/` and either `RLOFT.ISO`, `cd/RLOFT.ISO` or the loose CD files |
-| Stone Prophet | `game-data/StoneProphet` | `CODE.2` and `gog.game` |
-| Menzoberranzan | `game-data/Menzoberranzan` | `INIT`, `CODE.1`, `CODE.2`, `SAVE01/` and `game.gog` |
-
-If you see only the three game folders, open the one you want. Select the folder containing the files and leave the disc image inside it. If **Check Files** reports a problem, compare your installation with the [full file requirements](#original-game-files).
+Leave your DOS installation where it is. Select the folder containing its files, one level below any folder containing several games. Leave disc images inside the installation. Keep your original game and ROM directories separate from saved campaigns and settings.
 
 ## Settings and saves
 
-**Back up saves before testing.** In Strahd, use the save menu for native slots. In Stone Prophet and Menzoberranzan, **F5** writes the game’s single quick-save file and **F9** restores it. Saving again replaces that game’s quick-save.
-
-| System | Default location |
-| --- | --- |
-| macOS | `~/Library/Application Support/MistEngine/0.3` |
-| Windows | `%APPDATA%\MistEngine\0.3` |
-
-Each root contains `strahd`, `stone` and `men` folders with individual `Settings` and `Saves` directories. To use another writable folder, pass `--engine-root PATH` before other arguments. A previous 0.3 installation may share the same folders. Read [save compatibility and backups](SAVE-COMPATIBILITY.md) first.
+Use [the data locations and backup instructions](UPGRADING.md#find-your-data). Strahd has six native slots. In Stone Prophet and Menzoberranzan, **F5** replaces the title’s one quick-save and **F9** loads it. Preserve each separately before testing.
 
 ## Original game files
 
@@ -108,22 +85,12 @@ CINE12.ANM. A positive indicator does not validate every movie.
 
 #### Optional Roland music
 
-**Want to play right away?** Leave **AdLib** selected. It uses `SAMPLE.AD` from the game and needs no extra software or ROMs. You can leave `roland-roms` empty. Keep `A32MT32.DLL` in your DOS installation. MistEngine reads compatibility data from that game file even with AdLib.
+AdLib uses `SAMPLE.AD` from Strahd. It needs no separate library or ROM. Leave `A32MT32.DLL` in the installation for compatibility data.
 
-**Why are the ROMs missing?** [Munt](https://github.com/munt/munt) is an open-source emulator for Roland sound modules. The control ROM contains the module’s firmware and the PCM ROM contains its recorded sounds. [Roland holds the copyright to the ROMs](https://www.dosbox-staging.org/0.83/manual/sound/sound-devices/roland-mt-32/#roland-rom-images). Munt’s license gives us no permission to redistribute those files, so MistEngine leaves them out. Installing Munt alone won’t supply them.
-
-**To use Roland music in Strahd**
-
-1. Put your own matching control and PCM ROM images for the **MT-32** or **CM-32L** together in one folder. You can use `roland-roms` on Windows or choose any folder on either platform. Unpack the files first.
-2. Obtain a trusted build of Munt’s `libmt32emu` 2.x for your platform with C API version 2.8.6 or newer and its dependencies. The library runs native code. Extract it before use.
-3. In **Setup**, choose the matching device. Under **Roland ROM Directory**, browse to the folder from step 1. Under **Munt Shared Library**, select `libmt32emu.dylib` on Apple silicon or `mt32emu-2.dll` on Windows x64.
-4. Click **Check Files**, then **Save and Play**. If the ROM or library check fails, switch back to **AdLib** and click **Check Files** again.
-
-Use one directory of unpacked regular files. The scanner accepts up to
-512 entries, 128 candidate images and 16 MiB of candidates. For split sets,
-use matching halves and a library exporting mt32emu_merge_and_add_rom_data.
-For CM-32L the matching MT base PCM plus CM extension can be used.
-CM-32LN and Sound Canvas are unsupported in this release.
+1. For MT-32 or CM-32L, supply your own matching control and PCM ROM images together in one folder. Use unpacked regular files.
+2. Supply a compatible Munt libmt32emu 2.x shared library with C API 2.8.6 or newer and its dependencies. Use a trusted build for the correct architecture.
+3. Select the device in Setup. Browse to **Roland ROM Directory** and select **Munt Shared Library** (`libmt32emu.dylib` on Mac or `mt32emu-2.dll` on Windows).
+4. Choose **Check Files** and **Save and Play**. If either check fails, return to **AdLib** and check again. CM-32LN and Sound Canvas are unsupported.
 
 ### Stone Prophet (experimental)
 
@@ -141,7 +108,7 @@ Choose the folder containing the installation.
 
 ## Strahd controls
 
-**Classic** uses the original-style 4:3 interface. **Enhanced** adds widescreen and mouselook. Choose the profile in Setup. See [controls and targeting](CONTROLS.md). Use **P** to pause in Classic or **Esc** in Enhanced.
+**Classic** uses the original-style 4:3 interface. **Enhanced** adds widescreen and mouselook. Choose the profile in Setup. Use **P** to pause in Classic or **Esc** in Enhanced.
 
 | Action | Controls |
 | --- | --- |
@@ -170,6 +137,10 @@ Choose the folder containing the installation.
 
 If an item falls below the view, step back and adjust your angle. **G** switches between grid and smooth movement. **Tab** toggles mouse capture.
 
-## Redistribution
+### When you get stuck
 
-Keep [the licence](Licenses/LICENSE.txt), [component notices](THIRD-PARTY-NOTICES.md), Licenses folder and matching source together.
+- In Enhanced, press **Space** to try the next usable attack. Read **L** for combat details. A shield or a two-handed weapon can leave a hand unavailable.
+- Use **M** for the automap and **T** on a selected square to add a note. **J** opens the Enhanced journal. Save the game to keep written notes.
+- For Inspect, close the map first. See [Gameplay Options](GAMEPLAY-OPTIONS.md#thief-abilities). For Bard and Druid shortcuts see [The Old Ways](THE-OLD-WAYS.md).
+
+Keep the project licence, [component notices](THIRD-PARTY-NOTICES.md), Licenses folder and matching source together. [Back to the README](README.md)

@@ -311,7 +311,7 @@ IntroExit intro_play(GameData *game, Audio *audio, bool offscreen) {
         snprintf(game->error, sizeof(game->error), "Intro video: %.200s", SDL_GetError());
         return INTRO_ERROR;
     }
-    SDL_Window *window = SDL_CreateWindow("Strahd Revisited", 960, 720,
+    SDL_Window *window = SDL_CreateWindow("MistEngine v0.3.0-beta.2 | Kingdoms in the Mist", 960, 720,
                                          SDL_WINDOW_RESIZABLE | (offscreen ? SDL_WINDOW_HIDDEN : 0));
     branding_window_icon(window);
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, "software") : NULL;

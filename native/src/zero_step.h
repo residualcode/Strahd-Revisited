@@ -91,12 +91,13 @@ static void tower_plate(App *a, const GdCellEvent *event, const uint8_t *actions
 /* Original rays mark crossed cells at C+32c46 and clear the temporary
    bit at C+334ec. Reconstruct the visible cells from the gameplay camera
    when a quest item is used, independent of render resolution or timing. */
-static bool quest_cell_visible(const App *a, unsigned x, unsigned y) {
+static bool aperture_from(const App *a, unsigned x, unsigned y, unsigned columns,
+                          double tangent, double ox, double oy, bool sight) {
     if (x >= a->map.width || y >= a->map.height) return false;
     double dx = cos(a->yaw), dy = sin(a->yaw);
-    const double origin[] = {a->x,a->y}, cell[] = {x,y};
-    for (unsigned column = 0; column < 320; ++column) {
-        double offset = ((column+0.5)/160-1)*tan(VIEW_HALF_FOV);
+    const double origin[] = {ox,oy}, cell[] = {x,y};
+    for (unsigned column = 0; column < columns; ++column) {
+        double offset = ((column+0.5)/(columns*.5)-1)*tangent;
         double ray[] = {dx+dy*offset,dy-dx*offset};
         double ray_entry = 0, ray_exit = INFINITY;
         for (unsigned axis=0;axis<2;++axis) {
@@ -111,10 +112,26 @@ static bool quest_cell_visible(const App *a, unsigned x, unsigned y) {
         }
         if (ray_exit <= ray_entry) continue;
         RayHit hit;
-        if (!cast_ray(a,ray[0],ray[1],ray_entry+1e-8,false,&hit)
+        if (!cast_ray_from(a,ox,oy,ray[0],ray[1],ray_entry+1e-8,false,0,sight,&hit)
             || (hit.x==(int)x && hit.y==(int)y)) return true;
     }
     return false;
+}
+
+static bool cell_in_aperture(const App *a,unsigned x,unsigned y,unsigned columns,double tangent) {
+    return aperture_from(a,x,y,columns,tangent,a->x,a->y,false);
+}
+
+/* C+1b785 reads the renderer's 0040 bit for the occupied tile. Use
+   the DOS optical center and 256 columns even in a wider Enhanced view.
+   No sprite-center test, targeting range or automap side effects. */
+static bool banshee_visible(const App *a,const NpcActor *p) {
+    SceneCamera cam=viewport_camera(a,classic_viewport(),true);
+    return aperture_from(a,p->x_fixed>>16,p->y_fixed>>16,256,128./175,cam.x,cam.y,true);
+}
+
+static bool quest_cell_visible(const App *a,unsigned x,unsigned y) {
+    return cell_in_aperture(a,x,y,320,tan(VIEW_HALF_FOV));
 }
 
 /* C+26018 -> 26a82 -> 256c4. The rod stays in its hand. A successful

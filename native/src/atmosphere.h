@@ -10,6 +10,7 @@
 enum { ATM_LIGHTS = 4, ATM_RADIUS = 3, ATM_CELLS = 2*ATM_RADIUS+1 };
 typedef struct {
     float forward, right, up, strength;
+    float radius2, axis_f, axis_r;
     int x0, y0;
     bool fire;
     uint32_t hue; /* Zero preserves the original hearth response. */
@@ -29,7 +30,7 @@ typedef struct {
     float night;
     bool woods;
     const Woodland *region, *drifting;
-    AtmosLight lights[ATM_LIGHTS+3];
+    AtmosLight lights[ATM_LIGHTS+9];
 } Atmosphere;
 
 static inline float atm_unit(float x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
@@ -108,8 +109,11 @@ static void atmosphere_apply(const Atmosphere *field, const SceneCamera *camera,
                     float f = l->forward-d, r = l->right-d*right, h = l->up-d*rise;
                     float dist2 = f*f+r*r+h*h;
                     /* Bias into the viewer's cell for samples exactly on masonry. */
-                    if (dist2 < 9 && atm_lit(l,ox+rx*(d-0.002f),oy+ry*(d-0.002f))) {
-                        float t = 1-dist2/9;
+                    float radius2=l->radius2 ? l->radius2 : 9;
+                    if (dist2 < radius2 && atm_lit(l,ox+rx*(d-0.002f),oy+ry*(d-0.002f))) {
+                        float t = 1-dist2/radius2;
+                        if (l->axis_f || l->axis_r)
+                            t*=atm_unit(1.3f-.72f*(l->axis_f*f+l->axis_r*r));
                         float power=l->strength*t*t/(1+dist2*1.35f);
                         if (!l->hue) warm+=power;
                         else {
@@ -176,6 +180,11 @@ static void atmosphere_apply(const Atmosphere *field, const SceneCamera *camera,
             if (red) {
                 /* Local pigment response. No screen flash, and no
                    white additive wash over bright original spell art. */
+                float peak=fmaxf(red,fmaxf(green,blue));
+                if (peak>430) {
+                    float scale=430/peak;
+                    red*=scale; green*=scale; blue*=scale;
+                }
                 r+=strength*red*(.39f+.0017f*r)*(1-r/256);
                 g+=strength*green*(.39f+.0017f*g)*(1-g/256);
                 b+=strength*blue*(.39f+.0017f*b)*(1-b/256);

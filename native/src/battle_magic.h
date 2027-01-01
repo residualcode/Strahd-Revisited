@@ -1,3 +1,28 @@
+/* Branches follow the visible bolt head. Each redraw uses the simulation
+   clock only. The core stays steadily lit while the elbows change. */
+static void arc_head(StrikeCanvas v,double time) {
+    double phase=floor(time*13),x=0,y=0;
+    for (int j=1;j<=13;j++) {
+        double u=sin(phase*13+j*47)*(6+j*1.1)+sin(j*.32)*15;
+        double h=j*8+4*sin(phase+j*17);
+        strike_line(&v,x,y,u,h,6,0x528eff,.13);
+        strike_line(&v,x,y,u,h,2.4,0x95c6ff,.58);
+        strike_line(&v,x,y,u,h,.9,0xf6fdff,.98);
+        if (j==3 || j==6 || j==10) {
+            double b=u,k=h;
+            for (int l=1;l<6;l++) {
+                double tip=b+(j==6?-1:1)*(9+4*sin(l+phase));
+                double z=k+7*sin(phase+l*12+j)+4;
+                strike_line(&v,b,k,tip,z,2,0x5698ff,.28);
+                strike_line(&v,b,k,tip,z,.7,0xe2f8ff,1-.13*l);
+                b=tip;k=z;
+            }
+        }
+        x=u;y=h;
+    }
+    strike_line(&v,-6,0,6,0,2,0xf2ffff,1);
+}
+
 /* The wave originates below the reticle. All sparks are deterministic,
    including the columns left behind when the actor is no longer visible. */
 static void holy_wave(StrikeCanvas v,double t) {
@@ -40,7 +65,52 @@ static void holy_sparks(StrikeCanvas v,double t) {
     spell_ring(v,22+60*t,.3,0xffd158,alpha);
 }
 
-/* Persistent bindings track the current sprite. Hostile shots use the
+static void render_flights(App *a,StrikeCanvas v,const SceneCamera *camera,double time,bool classic) {
+    unsigned lanes=a->trap.count;
+    for (unsigned i=0;i<lanes+(classic ? 0 : a->bolt_count);++i) {
+        if (i<lanes && !a->trap.timed[i] && (a->level==0 || a->level==6)) continue;
+        const SpellFlight *shot=i<lanes ? NULL : &a->bolts[i-lanes];
+        bool bolt=shot ? shot->spell!=SPELL_FIREBALL && shot->spell!=SPELL_FLAME_ARROW : a->trap.lightning[i];
+        double x=shot ? shot->x : a->trap.x[i]/65536.,y=shot ? shot->y : a->trap.y[i]/65536.;
+        bool catacomb_fire=!shot && !bolt && a->level==7 && a->game.game_id==GD_STRAHD;
+        if (classic && !catacomb_fire) continue;
+        if (!line_to_entity(a,x,y,catacomb_fire ? hypot(a->map.width,a->map.height) : 32,false)) continue;
+        double dx=x-camera->x,dy=y-camera->y;
+        double d=(dx*cos(camera->yaw)+dy*sin(camera->yaw)+camera->setback)*cos(camera->pitch);
+        if (d<.1) continue;
+        v.x=v.width*.5+camera->focal*(dx*sin(camera->yaw)-dy*cos(camera->yaw))/d;
+        v.y=v.height*.5+scene_vertical_focal(camera)*tan(camera->pitch);
+        if (classic) {
+            /* The classic viewport doubles VGA rows. Draw a compact
+               two-tone core without Enhanced trails or other spell FX. */
+            v.scale=fmin(1.0,fmax(.08,1.15/d));
+            strike_line(&v,0,-12,0,12,16,0xff5108,1);
+            strike_line(&v,0,-6,0,6,9,0xffed81,1);
+            continue;
+        }
+        v.scale=fmax(.3,fmin(2,2.1/d));
+        unsigned kind=shot ? shot->spell : bolt ? SPELL_LIGHTNING : SPELL_FIREBALL;
+        if (refined_option(a,FX_WEAVE) && kind==SPELL_LIGHTNING) {
+            arc_head(v,effect(a,FX_MOTION) ? time : 0);
+            continue;
+        }
+        if (refined_option(a,FX_WEAVE) && kind==SPELL_MAGIC_MISSILE) {
+            strike_line(&v,0,0,0,0,17,0x9463f2,.29);
+            strike_line(&v,0,0,0,0,8,0xd398ff,.83);
+            strike_line(&v,0,0,0,0,4,0xffeeff,1);
+            continue;
+        }
+        strike_line(&v,0,0,0,0,34,bolt ? 0x324fbd : 0xff3108,.24);
+        strike_line(&v,0,0,0,0,21,bolt ? 0x70aaff : 0xff6515,.8);
+        strike_line(&v,0,0,0,0,12,bolt ? 0xe1faff : 0xffed81,1);
+        for (int j=0;j<11;++j) {
+            double a=2*PI*j/11+time*5,r=22+6*sin(time*13+j);
+            strike_line(&v,15*cos(a),15*sin(a),r*cos(a+.32),r*sin(a+.32),2,bolt ? 0x8edaff : 0xffb025,.85);
+        }
+    }
+}
+
+ /* Persistent bindings track the current sprite. Hostile shots use the
    actual projectile positions so that strafing moves them off the reticle. */
 static void render_battle_magic(App *a,StrikeCanvas v,const SceneCamera *camera) {
     const NpcArea *area=active_npcs(a);
@@ -147,26 +217,7 @@ static void render_battle_magic(App *a,StrikeCanvas v,const SceneCamera *camera)
             }
         }
     }
-    unsigned lanes=a->level!=0 && a->level!=6 ? a->trap.count : 0;
-    for (unsigned i=0;i<lanes+a->bolt_count;++i) {
-        const SpellFlight *shot=i<lanes ? NULL : &a->bolts[i-lanes];
-        bool bolt=shot ? shot->spell!=SPELL_FIREBALL && shot->spell!=SPELL_FLAME_ARROW : a->trap.lightning[i];
-        double x=shot ? shot->x : a->trap.x[i]/65536.,y=shot ? shot->y : a->trap.y[i]/65536.;
-        if (!line_to_entity(a,x,y,32,false)) continue;
-        double dx=x-camera->x,dy=y-camera->y;
-        double d=(dx*cos(camera->yaw)+dy*sin(camera->yaw)+camera->setback)*cos(camera->pitch);
-        if (d<.1) continue;
-        v.x=v.width*.5+camera->focal*(dx*sin(camera->yaw)-dy*cos(camera->yaw))/d;
-        v.y=v.height*.5+scene_vertical_focal(camera)*tan(camera->pitch);
-        v.scale=fmax(.3,fmin(2,2.1/d));
-        strike_line(&v,0,0,0,0,34,bolt ? 0x324fbd : 0xff3108,.24);
-        strike_line(&v,0,0,0,0,21,bolt ? 0x70aaff : 0xff6515,.8);
-        strike_line(&v,0,0,0,0,12,bolt ? 0xe1faff : 0xffed81,1);
-        for (int j=0;j<11;++j) {
-            double a=2*PI*j/11+time*5,r=22+6*sin(time*13+j);
-            strike_line(&v,15*cos(a),15*sin(a),r*cos(a+.32),r*sin(a+.32),2,bolt ? 0x8edaff : 0xffb025,.85);
-        }
-    }
+    render_flights(a,v,camera,time,false);
     if (a->enemy_fx.duration) {
         double t=a->enemy_fx.age/a->enemy_fx.duration;
         v.x=v.width*.5; v.y=v.height*.5; v.scale=1;

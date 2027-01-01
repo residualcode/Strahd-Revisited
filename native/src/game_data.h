@@ -7,6 +7,10 @@
 #include <stdio.h>
 #include "original_data.h"
 
+/* Stable preference values. The previous boolean maps to 0 and 1. */
+typedef uint8_t WarriorMode;
+enum { WARRIOR_ORIGINAL, WARRIOR_EXPANDED, WARRIOR_REVISED };
+
 typedef struct { uint8_t *bytes; size_t size; uint32_t count; } GdArchive;
 typedef struct { FILE *stream; uint64_t offset; size_t size; } GdMedia;
 typedef struct { unsigned archive, index, width, height, count, codec; } GdImageRef;
@@ -96,6 +100,12 @@ typedef struct {
     unsigned dialogue_base, dialogue_art_base;
     bool sprite_bases_available;
     bool dialogue_base_available;
+    /* Active Strahd session rules. Excluded from saves and original records. */
+    bool improved_archery, improved_weapons, improved_multiclass, improved_saves, improved_companions;
+    bool expanded_thief;
+    WarriorMode expanded_warrior;
+    bool improved_equipment, improved_lockpicking;
+    bool bard_mode, druid_mode; /* Session only, Enhanced Strahd. */
 } GameData;
 
 bool gd_open_stone(GameData *game, const char *directory);
@@ -114,6 +124,7 @@ bool gd_dialogue_script(GameData *game, unsigned conversation, const uint8_t **b
 bool gd_text(GameData *game, unsigned id, char *text, size_t capacity);
 bool gd_decode_image(GameData *game, unsigned image, uint8_t **pixels, unsigned *width, unsigned *height);
 bool gd_eyepatch(GameData *game, uint8_t **out);
+bool gd_herald(GameData *game, unsigned panel, uint8_t **out);
 bool gd_barovia_sign(GameData *game, unsigned panel, uint8_t **out);
 bool gd_tome_page(GameData *game, unsigned fragments, uint8_t **out);
 bool gd_stone_handout(GameData *game, unsigned index, uint8_t **out);

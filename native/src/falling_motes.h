@@ -18,7 +18,7 @@ static MoteBatch air_particles(const App *a,const struct Air *air,const SceneCam
     }
     for (unsigned j=0;j<field->count;++j) {
         const AtmosLight *l=&field->lights[j];
-        if (!field->lighting) continue;
+        if (!field->lighting || l->radius2) continue;
         float x=c->x+l->forward*r.dx+l->right*r.dy;
         float y=c->y+l->forward*r.dy-l->right*r.dx;
         if (air->dust) {

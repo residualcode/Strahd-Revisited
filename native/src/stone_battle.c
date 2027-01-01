@@ -538,31 +538,41 @@ void stone_tick(Stone *s,unsigned ticks) {
     }
 }
 
-/* CODE.2 +134eb..+13636. The campaign founders are single-class
-   Fighters. The level is selected directly from accumulated XP. Each
-   changed class calls +1324c once, even if several levels were crossed.
-   stone_thac0 reads the resulting level on the next attack. */
-static unsigned advance_fighters(Stone *s) {
+/* CODE.2 +134eb..+13636. Resolve only components that actually earned
+   XP from this kill. One benefit per changed component, even across
+   multiple levels. The next attack reads the new levels directly. */
+static unsigned advance_founders(Stone *s,unsigned before[2][3]) {
     Expedition *e=&s->state;
     unsigned changed=0;
     uint8_t *image=NULL;
     for (unsigned i=0;i<2;i++) {
         StoneHero *h=e->party+i;
-        if (!h->hp || h->classes[0]!=0 || h->classes[1]!=255 || h->classes[2]!=255
-            || h->levels[0]>=19 || h->stats[2]>19) continue;
-        if (!image) image=original_stone_adventure(s->game.directory,s->game.error,sizeof s->game.error);
-        if (!image) break;
-        const uint8_t *data=image+0x9d924,*threshold=data+0x1497c;
-        unsigned level=h->levels[0];
-        while (level<20 && threshold[2*level]+256u*threshold[2*level+1]<=h->xp[0]/1000) level++;
-        if (level==h->levels[0]) continue;
-        int roll=1+(int)draw(e,data[0x133cf]);
-        int gain=level<10 ? roll+(int8_t)data[0x133a8+h->stats[2]] : 3;
-        if ((int)h->hp+gain<=0 || (int)h->maximum+gain>65535) continue;
-        h->levels[0]=level;
-        h->hp=(unsigned)((int)h->hp+gain);
-        h->maximum=(unsigned)((int)h->maximum+gain);
-        changed|=1u<<i;
+        if (!h->hp || h->stats[2]>19) continue;
+        unsigned count=0;
+        while (count<3 && h->classes[count]<6) count++;
+        for (unsigned j=0;j<count;j++) {
+            unsigned k=h->classes[j],level=h->levels[j];
+            if (!level || level>=19 || h->xp[j]<=before[i][j]) continue;
+            if (!image) image=original_stone_adventure(s->game.directory,s->game.error,sizeof s->game.error);
+            if (!image) return changed;
+            const uint8_t *data=image+0x9d924,*threshold=data+0x1497c+40*k;
+            while (level<20 && threshold[2*level]+256u*threshold[2*level+1]<=h->xp[j]/1000) level++;
+            if (level==h->levels[j]) continue;
+            /* +1324c rolls even for fixed gains. Divide before applying
+               the Constitution modifier, which only affects rolled gains. */
+            static const unsigned fixed_from[]={10,10,10,10,11,11};
+            static const int fixed_gain[]={3,3,3,2,1,2};
+            int roll=1+(int)draw(e,data[0x133cf+k]);
+            bool fixed=level>=fixed_from[k];
+            int gain=(fixed ? fixed_gain[k] : roll)/(int)count;
+            if (gain<1) gain=1;
+            if (!fixed) gain+=(int8_t)data[0x133a8+19*(k/3)+h->stats[2]];
+            if ((int)h->hp+gain<=0 || (int)h->maximum+gain>65535) continue;
+            h->levels[j]=level;
+            h->hp=(unsigned)((int)h->hp+gain);
+            h->maximum=(unsigned)((int)h->maximum+gain);
+            changed|=1u<<i;
+        }
     }
     free(image);
     return changed;
@@ -577,6 +587,8 @@ static void slain(Stone *s,unsigned index) {
     const char *name=(const char *)s->game.npc_definitions.bytes+4+88*p->type_id;
     f->hp=0;
     p->hidden=true;
+    unsigned before[2][3];
+    for (unsigned i=0;i<2;i++) memcpy(before[i],e->party[i].xp,sizeof before[i]);
     stone_award(&s->game,p->type_id,e->party);
     /* CODE.2 +13979, the shadow in the temple. */
     if (e->level==12 && p->type_id==23) {
@@ -585,9 +597,14 @@ static void slain(Stone *s,unsigned index) {
     }
     if (p->type_id==7) f->wait=4*(s->game.npc_definitions.bytes[4+88*7+51]+7);
     if (p->type_id==9) gland(s,index);
-    unsigned changed=advance_fighters(s);
+    unsigned changed=advance_founders(s,before);
     char text[96];
-    if (changed==3) snprintf(text,sizeof text,"BOTH FIGHTERS GAIN A LEVEL");
+    if (changed==3) {
+        bool fighters=true;
+        for (unsigned i=0;i<2;i++)
+            if (e->party[i].classes[0]!=0 || e->party[i].classes[1]!=255) fighters=false;
+        snprintf(text,sizeof text,"%s",fighters ? "BOTH FIGHTERS GAIN A LEVEL" : "BOTH HEROES GAIN A LEVEL");
+    }
     else if (changed) snprintf(text,sizeof text,"%.17s GAINS A LEVEL",e->party[changed-1].name);
     else snprintf(text,sizeof text,"A %.18s HAS BEEN SLAIN",name);
     stone_notice(s,text);

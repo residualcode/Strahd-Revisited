@@ -1,10 +1,10 @@
 # Compatibility and known limitations
 
-See [original game files](INSTALL.md#original-game-files) for supported editions and [release notes](RELEASE-NOTES.md#downloads) for platform testing.
+See [original game files](INSTALL.md#original-game-files) for supported editions and [release notes](RELEASE-NOTES.md) for platform testing.
 
 ## Strahd’s Possession
 
-**Primary supported adventure.** Five assisted routes reached the credits. Independent full playthrough testing continues. See [beta limitations](KNOWN-ISSUES.md).
+**Primary supported adventure.** Selected assisted routes reached the credits. Independent full playthrough testing continues. See [beta limitations](KNOWN-ISSUES.md).
 
 - Bats, rats and other wildlife animate in place. Movement and disappearance remain approximate.
 - Furniture changes between discrete viewing angles. The experimental Metal forest renderer is disabled.

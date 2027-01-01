@@ -21,7 +21,7 @@ static bool single_use(int id) {
 }
 
 static CampaignHand magic_hand(const CampaignMember *pc,int id,unsigned recovery) {
-    CampaignHand w={true,1,4,0,recovery,0,0};
+    CampaignHand w={true,1,4,0,recovery,0,0,FOCUS_NONE};
     switch (id) {
     case HAND_VAMPIRIC: w.dice=1+effect_level(pc,4)/2; w.sides=6; break;
     case HAND_CLAWS: w.dice=2; w.sides=6; break;
@@ -79,7 +79,8 @@ static bool draw_ability(Campaign *party,unsigned caster,unsigned spell,SpellRes
 
 /* C+9790 prefers empty hands, then stows equipment in pack order.
    Stage both claw swaps together so a full pack can't lose an item. */
-static bool equip_magic(Campaign *party,unsigned caster,unsigned spell,SpellResult *result) {
+static bool equip_magic(Campaign *party,unsigned caster,unsigned spell,SpellResult *result,
+                        PartyTransfer *overflow) {
     CampaignMember *pc=party->party+caster, draft=*pc;
     int id=campaign_spell_item(spell);
     bool available[2];
@@ -110,8 +111,16 @@ static bool equip_magic(Campaign *party,unsigned caster,unsigned spell,SpellResu
         if (held>=0 && id!=MAGIC_STONE) {
             unsigned k=0;
             while (k<PACK_SLOTS && draft.inventory[k]!=-1) ++k;
-            if (k==PACK_SLOTS) return false;
-            campaign_set_item(&draft,k,held,(pc->identified>>slot)&1);
+            bool known=(pc->identified>>slot)&1;
+            if (k<PACK_SLOTS) campaign_set_item(&draft,k,held,known);
+            else {
+                /* C+96e0 calls +2195c in right-to-left order. Detached
+                   simulations without a world must never discard gear. */
+                if (!overflow) return false;
+                unsigned n=overflow->count++;
+                overflow->items[n]=(unsigned)held;
+                overflow->identified[n]=known;
+            }
         }
         campaign_set_item(&draft,slot,id,false);
         draft.magic_until[h]=units ? party->combat_tick+units*1080 : 0;

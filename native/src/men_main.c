@@ -361,7 +361,7 @@ static int run(App *a,int argc,char **argv,const char *settings) {
     }
     men_ui_init(&s->ui,(unsigned)SDL_GetTicksNS());
     if (!SDL_Init(SDL_INIT_VIDEO)) return 3;
-    a->window=SDL_CreateWindow("MistEngine | Menzoberranzan",960,720,
+    a->window=SDL_CreateWindow("MistEngine v0.3.0-beta.2 | Kingdoms in the Mist | Menzoberranzan",960,720,
                                SDL_WINDOW_RESIZABLE|(a->testing?SDL_WINDOW_HIDDEN:0));
     if (!a->window) return 3;
     if (a->enhanced) a->renderer=SDL_CreateRenderer(a->window,NULL);
@@ -418,7 +418,7 @@ static int run(App *a,int argc,char **argv,const char *settings) {
         draw(a);
         samples++; count++;
         if (now-stats>500000000) {
-            char title[128]="MistEngine | Menzoberranzan";
+            char title[128]="MistEngine v0.3.0-beta.2 | Kingdoms in the Mist | Menzoberranzan";
             if (a->timings) snprintf(title,sizeof title,"Menzoberranzan | %.1f FPS | %.2f ms | %s",
                  samples*1e9/(now-stats),(now-stats)*1e-6/samples,SDL_GetRendererName(a->renderer));
             SDL_SetWindowTitle(a->window,title);

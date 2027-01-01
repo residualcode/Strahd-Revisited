@@ -241,7 +241,7 @@ typedef struct {
     unsigned source_width, source_height;
     unsigned light_offset;
     uint32_t aura, edge_colour;
-    unsigned grounding;
+    unsigned grounding, spectral;
     unsigned phase;
     float foliage, sway;
     int first, end;
@@ -507,6 +507,7 @@ bool scene_impact(GameData *game, const GdPlacement *target, const SceneCamera *
     return *x>=-180 && *x<=camera->width+180;
 }
 
+enum { SPIRIT_RADIUS=6 };
 static bool billboard_row(const SceneCamera *camera, const Billboard *bill, SceneSlope slope,
                           bool upper, BillboardRow *row) {
     if (slope.forward <= 0) return false;
@@ -523,13 +524,17 @@ static bool billboard_row(const SceneCamera *camera, const Billboard *bill, Scen
         width = original->width;
     }
     double v = bill->source_height - z/texel_height;
-    if (v < 0 || v >= bill->source_height) return false;
+    int margin=bill->spectral ? SPIRIT_RADIUS : 0;
+    if (v < -margin || v >= (int)bill->source_height+margin) return false;
     double scale = camera->focal / distance;
-    size_t first = (size_t)v*width;
+    /* The extra rows around a spirit contain only its outer glow. */
+    static const uint16_t empty[GD_SPRITE_ROWS];
+    bool outside=v<0 || v>=bill->source_height;
+    size_t first=outside ? 0 : (size_t)v*width;
     *row = (BillboardRow){
         camera->width*0.5 + scale*(bill->lateral-anchor*bill->texel_size*bill->width_scale),
         scale*bill->texel_size*bill->width_scale, v, width,
-        original ? original->texels+first : NULL,
+        outside ? empty : original ? original->texels+first : NULL,
         original ? NULL : bill->authored->pixels+first
     };
     return true;
@@ -684,6 +689,31 @@ static uint32_t aura_mix(uint32_t color,uint32_t aura,unsigned weight) {
 
 #include "church_foliage.h"
 
+/* Soft silhouette in sprite coordinates. Filter the current pose's
+   coverage in two passes, with a fractional centre between source rows.
+   The buffer belongs to this worker and never enters picking or depth. */
+static void spirit_row(const Billboard *bill,double v,float *glow) {
+    enum { R=SPIRIT_RADIUS };
+    float column[GD_SPRITE_ROWS+2*R]={0};
+    int width=(int)bill->source_width;
+    int first=(int)floor(v-.5)-R+1;
+    for (int j=first;j<first+2*R;++j) {
+        if (j<0 || j>=(int)bill->source_height) continue;
+        const uint16_t *src=bill->original->texels+j*width;
+        float weight=R-fabs(j+.5-v);
+        /* Index 8 at the feet is the painted ground shadow. */
+        for (int x=0;x<width;++x)
+            if (src[x] && !(j>=GD_SPRITE_ROWS*3/4 && (src[x]&255)==8)) column[x+R]+=weight;
+    }
+    float gain=bill->spectral/(float)(R*R*R*R);
+    for (int x=0;x<width+2*R;++x) {
+        float sum=0;
+        for (int k=1-R;k<R;++k)
+            if ((unsigned)(x+k)<(unsigned)(width+2*R)) sum+=column[x+k]*(R-abs(k));
+        glow[x]=sum*gain;
+    }
+}
+
 static void draw_rows(const void *input, unsigned first, unsigned end) {
     const SceneFrame *frame = input;
     const SceneCamera *camera = frame->camera;
@@ -719,7 +749,10 @@ static void draw_rows(const void *input, unsigned first, unsigned end) {
                 row.left+=row.step*bill->sway*tip*tip;
             }
             if (row.left >= camera->width || row.left+row.step*row.width <= 0) continue;
+            float glow[GD_SPRITE_ROWS+2*SPIRIT_RADIUS];
+            if (bill->spectral) spirit_row(bill,row.v,glow);
             int halo=bill->aura==0x67caff ? 12 : bill->aura ? 6 : 0;
+            if (bill->spectral) halo=(int)ceil(row.step*SPIRIT_RADIUS);
             int x0 = (int)fmax(0, ceil(row.left-0.5)-halo);
             int x1 = (int)fmin(camera->width, ceil(row.left+row.step*row.width-0.5)+halo);
             if (bill->foliage) trim_tree(&row, &x0, &x1);
@@ -734,6 +767,17 @@ static void draw_rows(const void *input, unsigned first, unsigned end) {
                 if (!distant && walls && bill->depth >= walls[x].depth && y >= walls[x].top && y < walls[x].bottom)
                     continue;
                 if (!texel) {
+                    if (bill->spectral) {
+                        double sx=u+SPIRIT_RADIUS-.5;
+                        if (sx>=0 && sx+1<row.width+2*SPIRIT_RADIUS) {
+                            unsigned j=(unsigned)sx;
+                            unsigned w=(unsigned)(glow[j]+(sx-j)*(glow[j+1]-glow[j])+.5);
+                            if (w>48) w=48;
+                            uint32_t *p=pixels+y*stride+x;
+                            if (w) *p=aura_mix(*p,0x428cff,w);
+                        }
+                        continue;
+                    }
                     /* Let light spill past the silhouette without writing depth.
                        Nearer sprites still overpaint it in the sorted pass. */
                     for (int d=1;d<=halo;++d) {
@@ -845,7 +889,7 @@ void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *came
         else sorted = NULL;
         if (!sorted) { sorted = local; total = SCENE_MAX_OBJECTS; }
     }
-    unsigned count = 0;
+    unsigned count = 0, animal = 0;
     double dx = cos(camera->yaw), dy = sin(camera->yaw);
     for (unsigned i = 0; i < total; ++i) {
         Billboard bill;
@@ -883,6 +927,13 @@ void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *came
             if (!bill.original || !bill.original->has_pixels) continue;
             bill.source_width=bill.original->width;
             bill.anchor=bill.original->anchor_x;
+        } else if (workspace && animal<workspace->wildlife_count &&
+                   i==scene->object_count+workspace->wildlife[animal].slot) {
+            WildlifeView *view=workspace->wildlife+animal++;
+            GdMap motion={.placements=&view->pose,.placement_count=1};
+            if (!billboard_for(scene,area,camera,game,&motion,scene->object_count,dx,dy,&bill)) continue;
+            bill.anchor-=view->right;
+            bill.base+=view->up*bill.texel_size;
         } else if (!billboard_for(scene, area, camera, game, map, i, dx, dy, &bill)) continue;
         /* Only the draw list uses the map-specific projected size test.
            Do not cull scene_pick_at or simulation candidates here. */
@@ -947,6 +998,14 @@ void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *came
                 area_state->actors[slot].disposition==NPC_HOSTILE && area_state->actors[slot].hp>0 &&
                 p->type_id!=NPC_LIVING_WALL && p->type_id!=NPC_PYRE) {
                 bill.grounding=workspace->creature_detail;
+                if ((p->type_id==NPC_WIGHT || p->type_id==NPC_SPECTRE) &&
+                    workspace->spectral_light && !bill.aura && bill.original &&
+                    bill.source_width<=GD_SPRITE_ROWS && bill.source_height==GD_SPRITE_ROWS) {
+                    /* Preserve every occupied palette pixel. Detection spells
+                       retain their own colour and take priority over this. */
+                    bill.spectral=(unsigned)(bill.grounding*50*fmin(1,fmax(0,(8-bill.depth)*.5)));
+                    bill.grounding=0;
+                }
                 bill.edge_colour=(p->type_id==NPC_WEREWOLF || p->type_id==NPC_ALBINO) ?
                     0x929bb8 : p->type_id==4 || p->type_id==23 ? 0xb9afa2 : 0x969da4;
                 if (p->type_id==15 || p->type_id==20 || p->type_id==22)
@@ -961,6 +1020,11 @@ void scene_draw_frame(const Scene *scene, unsigned area, const SceneCamera *came
         double height = bill.source_height*bill.texel_size;
         double top = screen_height(camera, &bill, bill.base+height*(bill.canopy ? 1+CANOPY_LIFT : 1));
         double bottom = screen_height(camera, &bill, bill.base);
+        if (bill.spectral) {
+            double pad=SPIRIT_RADIUS*bill.texel_size;
+            top=screen_height(camera,&bill,bill.base+height+pad);
+            bottom=screen_height(camera,&bill,bill.base-pad);
+        }
         if (top >= camera->height || bottom <= 0) continue;
         bill.first = (int)fmax(0, ceil(top-0.5));
         bill.end = (int)fmin(camera->height, ceil(bottom-0.5));

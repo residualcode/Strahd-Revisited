@@ -55,6 +55,27 @@ static void church_course(RoofFrame *r,const SceneCamera *c,RoofFace f,
 
 #include "church_belfry.h"
 
+/* In the crossing the nave wall runs stop at the transept corners.
+   Above each lower slope the exposed part of the wall is a triangle.
+   Its short end is the exact intercept with the nave cornice. */
+static void church_abutment(RoofFrame *r,const SceneCamera *c,bool porch,float plane,
+                             float half,float eave,float ridge,float cornice) {
+    if (porch ? c->y<=plane : (c->x-plane)*(plane-24)<=0) return;
+    float run=porch ? 3 : 6;
+    float pitch=(ridge-eave)/half;
+    float cut=fmaxf(0,(ridge-cornice)/pitch);
+    for (int sign=-1;sign<=1;sign+=2) {
+        float end=porch && sign<0 ? 1.5f : run; /* tower return */
+        if (end<=cut) continue;
+        RoofFace wall={.material=ASHLAR,.shade=porch ? 1.02f : plane<24 ? .8f : .94f};
+#define RETURN(u,h) roof_point(porch?24:plane,porch?plane:25,!porch,sign*(u),0,h,sign*(u),h)
+        RoofVertex inner=RETURN(cut,fminf(ridge,cornice));
+        roof_face(r,c,wall,RETURN(end,ridge-pitch*end),RETURN(end,cornice),
+                  RETURN(cut,cornice),inner);
+#undef RETURN
+    }
+}
+
 static void church_pitch(RoofFrame *r,const SceneCamera *c,bool swap,float x,float y,
                          float length,float half,float z,float peak) {
     RoofFace f={.height=peak-z,.width=half,.colour=2,.weathered=true,.age=71,.stack=-100};
@@ -72,9 +93,30 @@ static void church_pitch(RoofFrame *r,const SceneCamera *c,bool swap,float x,flo
             roof_face(r,c,f,POINT(end,-1.5f,join),POINT(length,-1.5f,join),
                       POINT(length,0,peak),POINT(end,0,peak));
         }
-        roof_face(r,c,f,POINT(-length,edge,z),POINT(end,edge,z),
-                  POINT(end,0,peak),POINT(-length,0,peak));
-        if (r->stone) {
+        if (!swap) {
+            /* Stop each transept wing on the nave. The last part above
+               the cornice follows the valley to the ridge intersection. */
+            float top=r->stone ? r->cornice : 7.24f;
+            float slope=r->stone ? r->slope : (13.55f-top)/6.03f;
+            float cut=edge*(peak-top)/(peak-z);
+            for (int side=-1;side<=1;side+=2) {
+                float outer=side*length, wall=24+side*6-x;
+                float valley=24+side*(6.03f-(peak-top)/slope)-x;
+                roof_face(r,c,f,POINT(outer,edge,z),POINT(wall,edge,z),
+                          POINT(wall,cut,top),POINT(outer,cut,top));
+                roof_face(r,c,f,POINT(outer,cut,top),POINT(wall,cut,top),
+                          POINT(valley,0,peak),POINT(outer,0,peak));
+                if (r->stone) {
+                    RoofFace lip={.material=METAL,.shade=.82f,.colour=0x302d36};
+                    roof_face(r,c,lip,POINT(outer,edge,z),POINT(wall,edge,z),
+                              POINT(wall,edge,z-.14f),POINT(outer,edge,z-.14f));
+                    roof_face(r,c,lip,POINT(outer,s*.16f,peak-.09f),POINT(valley,s*.16f,peak-.09f),
+                              POINT(valley,0,peak+.08f),POINT(outer,0,peak+.08f));
+                }
+            }
+        } else roof_face(r,c,f,POINT(-length,edge,z),POINT(end,edge,z),
+                         POINT(end,0,peak),POINT(-length,0,peak));
+        if (r->stone && swap) {
             RoofFace lip={.material=METAL,.shade=.82f,.colour=0x302d36};
             roof_face(r,c,lip,POINT(-length,edge,z),POINT(end,edge,z),
                       POINT(end,edge,z-.14f),POINT(-length,edge,z-.14f));
@@ -178,6 +220,9 @@ static void church_roofs(const App *a,RoofFrame *r,const SceneCamera *c) {
                   (RoofVertex){23.7f,41.88f,peak+.57f,0,0});
     } else church_pitch(r,c,true,24,27.5f,14.52f,6.03f,7.24f,13.55f);
     church_pitch(r,c,false,23.5f,25,14.52f,6.03f,5.85f,10.48f);
+    church_abutment(r,c,false,18,6.03f,5.85f,10.48f,r->cornice);
+    church_abutment(r,c,false,30,6.03f,5.85f,10.48f,r->cornice);
+    if (r->stone) church_abutment(r,c,true,42,3.02f,7.58f,9.94f,r->cornice);
     if (r->stone) {
         belfry(r,c,z);
         if (c->y>47) abbey_portal(r,c);

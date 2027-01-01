@@ -1,5 +1,7 @@
 #include "campaign.h"
+#include "gplay_policy.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -149,12 +151,16 @@ int campaign_roll(Campaign *campaign, unsigned count, unsigned sides, int per_di
     return campaign_damage_roll(campaign,count,sides,per_die,bonus,NULL);
 }
 
+static int die_face(uint32_t *state, unsigned sides) {
+    *state = *state * 0x41c64e6du + 0x3039u;
+    unsigned random = *state >> 16 & 0x7fffu;
+    return (int)((random * sides) >> 15)+1;
+}
+
 int campaign_damage_roll(Campaign *campaign, unsigned count, unsigned sides, int per_die, int bonus,
                          DamageDice *record) {
     for (unsigned i = 0; i < count && sides; ++i) {
-        campaign->random = campaign->random * 0x41c64e6du + 0x3039u;
-        unsigned random = campaign->random >> 16 & 0x7fffu;
-        int face=(int)((random * sides) >> 15)+1;
+        int face=die_face(&campaign->random,sides);
         if (record && i<sizeof record->values) record->values[i]=(unsigned char)face;
         bonus+=face+per_die;
     }
@@ -605,25 +611,54 @@ int campaign_scroll_spell(const GameData *game, int item) {
     return item==301 ? SPELL_RAISE_DEAD : -1;
 }
 
+/* DOS cursor group 3 accepts stock keys and utility objects as cargo.
+   Category zero also contains reserved and transient records. Keep the
+   bounds of the observed stock runs, including gaps in the key table. */
+static bool stock_hand_object(unsigned category, int type) {
+    if (category == 12)
+        return (type >= 106 && type <= 114)
+            || (type >= 144 && type <= 157)
+            || (type >= 161 && type <= 163);
+    return category == 0 && ((type >= 50 && type <= 52) || type == 110
+        || (type >= 116 && type <= 119) || type == 125 || (type >= 135 && type <= 137)
+        || type == 139 || type == 160);
+}
+
+/* Only demonstrable weapon families. Keep documents and quest objects usable. */
+static bool druid_hand(int id,const uint8_t *item) {
+    switch (id) {
+    case 38: case 248: case 249: case 43: case 89: case 104: case 159: case 258: case 259:
+    case 46: case 49: case 91: case 58: case 164: case MAGIC_STONE: case HAND_FLAME: return true;
+    default: return item && item[47]!=2 && (item[47]<9 || item[47]>11) &&
+        !campaign_projectile(id) && !campaign_wand(id) &&
+        !(id>=HAND_CHILL && id<=HAND_LICH);
+    }
+}
+
 static bool slot_accepts(const GameData *game, const CampaignMember *member, unsigned slot, int type) {
     if (type == -1) return true;
     const uint8_t *item = campaign_item(game, (unsigned)type);
     if (!item) return false;
     unsigned category = item[0x2f];
     if (slot < PACK_SLOTS) return true;
+    if (druid(member)) {
+        if (slot==HEAD_ARMOR) return type==26 || type==240 || type==241;
+        if ((slot==HAND_RIGHT || slot==HAND_LEFT) && !druid_hand(type,item)) return false;
+    }
+    if (bard(member) && category==2) return false;
     /* The DOS cursor routes groups 3 through 8 at C+0x121e1. */
     switch (slot) {
     case ACCESSORY_LEFT: case ACCESSORY_RIGHT: return category == 5;
     case HAND_RIGHT: case HAND_LEFT:
+        if (stock_hand_object(category,type)) return true;
+        /* Both sling records have category zero. */
+        if (type==49 || type==91 || campaign_loose_throw(type) || campaign_fragment(type)) return true;
         return type == PALADINS_EYEPATCH || type == FOOTMANS_PICK || campaign_wand(type) || category == 2 || category == 13 || (category >= 9 && category <= 11) || type == 0x30 || type == 90 || type == 73 || type == 53 || type == 115 || type == 121
             || consumable_flag(type) || healing_potion(type) || campaign_timed_potion(type) || type == 66 || campaign_document(type)
             || type==122 || type==124 || ritual_flag(type) || campaign_scroll_spell(game,type)>=0
             || (category == 1 && (slot == HAND_LEFT || !campaign_belt_container((unsigned)type)));
     case BODY_ARMOR:
-        if (category == 8) return true;
-        if (category != 4 || (member->classes[0] == 4 && member->classes[1] == 255)) return false;
-        return !has_class(member, 5) || type == 0x10 || type == 0x5f || type == 0xc
-            || type == 0xec || type == 0xee;
+        return gp_decide(game,NULL,member,GP_WEAR,type).allowed;
     case HEAD_ARMOR: return category == 3;
     case GLOVES: return category == 6;
     case BELT_CONTAINER: return campaign_belt_container((unsigned)type);
@@ -659,6 +694,7 @@ static bool scribe_scroll(const GameData *game, CampaignMember *pc, int item) {
 bool campaign_cursor_exchange(const GameData *game, CampaignMember *member, unsigned slot,
                               int *item, bool *identified) {
     if (slot >= CAMPAIGN_SLOTS) return false;
+    if (member->form) return false;
     int previous = member->inventory[slot];
     if (previous==166 && scribe_scroll(game,member,*item)) {
         *item=-1;
@@ -676,7 +712,7 @@ bool campaign_cursor_exchange(const GameData *game, CampaignMember *member, unsi
 }
 
 bool campaign_exchange_held(Campaign *campaign, const GameData *game, unsigned member, unsigned slot) {
-    if (!campaign->cursor_item || member >= campaign_size(campaign)) return false;
+    if (!campaign->cursor_item || member >= campaign_size(campaign) || campaign->party[member].form) return false;
     int item = (int)campaign->cursor_item-1;
     /* C+0x11857 consumes the page without replacing the tome. */
     if (slot < CAMPAIGN_SLOTS && tome_join(item,campaign->party[member].inventory[slot])) {
@@ -696,7 +732,7 @@ bool campaign_can_use_equipped(const Campaign *campaign, unsigned member, unsign
     if (member >= campaign_size(campaign) || (slot != HAND_LEFT && slot != HAND_RIGHT)) return false;
     const CampaignMember *pc = &campaign->party[member];
     int item = pc->inventory[slot];
-    return campaign_can_act(pc) && pc->hand_ready[slot-HAND_RIGHT] <= campaign->combat_tick
+    return !pc->form && campaign_can_act(pc) && pc->hand_ready[slot-HAND_RIGHT] <= campaign->combat_tick
         && (consumable_flag(item) || healing_potion(item) || campaign_timed_potion(item) || item == 66);
 }
 
@@ -747,6 +783,7 @@ bool campaign_move_item(Campaign *campaign, const GameData *game,
     if (from_member >= campaign_size(campaign) || to_member >= campaign_size(campaign)
         || from_slot >= CAMPAIGN_SLOTS || to_slot >= CAMPAIGN_SLOTS) return false;
     CampaignMember *source = &campaign->party[from_member], *dest = &campaign->party[to_member];
+    if (source->form || dest->form) return false;
     int item = source->inventory[from_slot], other = dest->inventory[to_slot];
     if (other==166 && scribe_scroll(game,dest,item)) {
         campaign_set_item(source,from_slot,-1,false);
@@ -767,6 +804,7 @@ bool campaign_swap_item(Campaign *campaign, const GameData *game,
     if (from_member >= campaign_size(campaign) || to_member >= campaign_size(campaign)
         || from_slot >= CAMPAIGN_SLOTS || to_slot >= CAMPAIGN_SLOTS) return false;
     CampaignMember *source = &campaign->party[from_member], *dest = &campaign->party[to_member];
+    if (source->form || dest->form) return false;
     int item = source->inventory[from_slot], other = dest->inventory[to_slot];
     if (!campaign_item_movable(item) || (other >= 0 && !campaign_item_movable(other))
         || !slot_accepts(game, dest, to_slot, item)
@@ -826,12 +864,13 @@ static bool paired_weapon(int type) {
 /* C+240a8 applies class permissions before the two-hand checks.
    Scrolls use their own caster and level check. */
 static bool weapon_allowed(const CampaignMember *pc, int id, const uint8_t *item) {
+    if (druid(pc)) return druid_hand(id,item);
     if (has_class(pc,3) && item[0x2f] == 10) return false;
     if (has_class(pc,0) || has_class(pc,1) || has_class(pc,2)) return true;
     if (paired_weapon(id) || id == 38 || id == 248 || id == 249 ||
         (id >= HAND_CHILL && id <= HAND_LICH)) return true;
     if (has_class(pc,5) && (!has_class(pc,3) || has_class(pc,4)))
-        return ranged_only(id) || item[0x2f]==13 || (id >= 39 && id <= 41) || (id >= 250 && id <= 255);
+        return ranged_only(id) || campaign_loose_throw(id) || id==MAGIC_STONE || (id >= 39 && id <= 41) || (id >= 250 && id <= 255);
     return !has_class(pc,4);
 }
 
@@ -839,6 +878,12 @@ static bool weapon_allowed(const CampaignMember *pc, int id, const uint8_t *item
 bool campaign_class_permits(const GameData *game,const CampaignMember *pc,int type) {
     const uint8_t *item=campaign_item(game,(unsigned)type);
     if (!item) return false;
+    if (druid(pc)) {
+        if (item[47]==3) return slot_accepts(game,pc,HEAD_ARMOR,type);
+        if (item[47]==4 || item[47]==8) return slot_accepts(game,pc,BODY_ARMOR,type);
+        return druid_hand(type,item);
+    }
+    if (bard(pc) && item[47]==2) return false;
     if (item[0x2f]==4) return slot_accepts(game,pc,BODY_ARMOR,type);
     return !hand_weapon(type,item) || weapon_allowed(pc,type,item);
 }
@@ -852,6 +897,8 @@ EquipmentFit campaign_equipment_fit(const GameData *game, const CampaignMember *
         int id=after->inventory[slot];
         if (id<0 || before->inventory[slot]==id) continue;
         const uint8_t *item=campaign_item(game,(unsigned)id);
+        if (druid(after) && !druid_hand(id,item)) return EQUIP_CLASS;
+        if (bard(after) && item && item[47]==2) return EQUIP_CLASS;
         bool weapon=hand_weapon(id,item);
         if (weapon && !weapon_allowed(after,id,item)) return EQUIP_CLASS;
         int other=after->inventory[slot==HAND_RIGHT ? HAND_LEFT : HAND_RIGHT];
@@ -870,8 +917,8 @@ unsigned campaign_hand_mask(const GameData *game, const CampaignMember *member) 
     const uint8_t *r = campaign_item(game, (unsigned)right), *l = campaign_item(game, (unsigned)left);
     /* Loose ammunition participates in the DOS weight comparison. A
        sling has category zero, so it remains independent of its load. */
-    const bool rw=hand_weapon(right,r) || (r && r[0x2f]==13);
-    const bool lw=hand_weapon(left,l) || (l && l[0x2f]==13);
+    const bool rw=hand_weapon(right,r) || (campaign_loose_throw(right) || right==MAGIC_STONE);
+    const bool lw=hand_weapon(left,l) || (campaign_loose_throw(left) || left==MAGIC_STONE);
     unsigned mask = 3;
     if (rw && !weapon_allowed(member,right,r)) mask &= ~1u;
     if (lw && !weapon_allowed(member,left,l)) mask &= ~2u;
@@ -933,6 +980,7 @@ int campaign_defense(const Campaign *party,const GameData *game,const CampaignMe
     if (member->spell_armor && ac > 6 && (!armor || armor[0x2f] != 4)) ac = 6;
     /* C+efa0 ignores the timed Shield bit (4). Keep its lifetime independent. */
     if (member->scales_until) ac-=2; /* C+f144 */
+    if (member->form==RAVEN_SHAPE) ac-=2;
     parts->effects=ac-equipped;
     parts->ring=(member->inventory[ACCESSORY_LEFT]==0x46 || member->inventory[ACCESSORY_RIGHT]==0x46) ? -1 : 0;
     ac+=parts->ring;
@@ -986,14 +1034,37 @@ bool campaign_party_alive(const Campaign *campaign) {
     return false;
 }
 
+/* D+6827. Both selectors use the original multiply-after-divide rule. */
+/* Only numeric table selection is shared with the rogue. Identity stays distinct. */
+static unsigned numeric_class(unsigned cls) { return cls==DRUID_ID ? 3 : cls==BARD_ID ? 5 : cls; }
+
+static unsigned class_thac0(unsigned kind,unsigned level) {
+    kind=numeric_class(kind);
+    static const uint8_t progression[6][2] = {{1,1},{1,1},{1,1},{2,3},{1,3},{1,2}};
+    return kind < 6 ? 20 - level/progression[kind][1]*progression[kind][0] : 20;
+}
+
 unsigned campaign_thac0(const CampaignMember *member) {
     /* C+0xdbd4 selects the highest level, with ties going to the first class. */
-    static const uint8_t progression[6][2] = {{1,1},{1,1},{1,1},{2,3},{1,3},{1,2}};
     unsigned best = 0;
     for (unsigned i = 1; i < PARTY_CLASSES; ++i)
         if (member->levels[i] > member->levels[best]) best = i;
-    unsigned kind = member->classes[best];
-    return kind < 6 ? 20 - member->levels[best]/progression[kind][1]*progression[kind][0] : 20;
+    return class_thac0(member->classes[best],member->levels[best]);
+}
+
+unsigned campaign_effective_thac0(const GameData *game,const CampaignMember *member) {
+    if (!game->improved_multiclass)
+        return member->retained_thac0 ? member->retained_thac0-1u : campaign_thac0(member);
+    /* Only current, occupied components compete. A tie keeps the first.
+       No cached best survives a drain, reload or change of profile. */
+    unsigned best=20;
+    for (unsigned i=0;i<PARTY_CLASSES;++i) {
+        unsigned kind=member->classes[i],level=member->levels[i];
+        if (numeric_class(kind)>=6 || !level || level>20) continue;
+        unsigned candidate=class_thac0(kind,level);
+        if (candidate<best) best=candidate;
+    }
+    return best;
 }
 
 int campaign_strength_attack(const GameData *game, const CampaignMember *member) {
@@ -1010,22 +1081,38 @@ int campaign_strength_damage(const GameData *game, const CampaignMember *member)
     return strength < sizeof(game->original.strength_damage) ? game->original.strength_damage[strength] : 0;
 }
 
+static const uint32_t druid_xp[DRUID_CAP]={0,2000,4000,7500,12500,20000,40000,60000,90000,125000,200000,300000};
 uint32_t campaign_next_level_xp(const GameData *game, const CampaignMember *member, unsigned class_slot) {
     /* Thresholds in thousands at D+0x7d9c. The table index is the current level. */
     if (class_slot >= PARTY_CLASSES) return 0;
-    unsigned cls = member->classes[class_slot], level = member->levels[class_slot];
+    unsigned cls = numeric_class(member->classes[class_slot]), level = member->levels[class_slot];
+    if (druid(member)) return !class_slot && level && level<DRUID_CAP ? druid_xp[level] : 0;
     return cls < 6 && level < 20 ? game->original.xp_thresholds[cls][level]*1000u : 0;
 }
 
 static unsigned advance_member(const GameData *game, Campaign *campaign, CampaignMember *member,
-                               unsigned classes, unsigned share);
+                               unsigned classes, unsigned share, uint32_t *private_roll);
 
-unsigned campaign_award_experience(Campaign *campaign, const GameData *game, unsigned type) {
-    const uint8_t *npc = campaign_npc(game, type);
-    return npc ? campaign_share_experience(campaign,game,word(npc+0x23)) : 0;
+/* Only the Enhanced waiting record proves a voluntary, reversible
+   departure. A stripped DOS-style record can also mean story removal. */
+static bool waiting_for_party(const Campaign *c, unsigned id) {
+    if (id==8 || !(c->waiting_mask & c->departed_mask & (1u<<id))
+        || campaign_flag(c,4+id) || campaign_flag(c,15+id)
+        || c->departed[id].hp<=0 || c->departed[id].drained_fatal) return false;
+    for (unsigned i=0;i<campaign_size(c);++i)
+        if (c->companion[i]==id+1) return false;
+    return true;
 }
 
-unsigned campaign_share_experience(Campaign *campaign, const GameData *game, unsigned reward) {
+static unsigned credit_member(const GameData *game, Campaign *campaign, CampaignMember *member,
+                              unsigned amount, uint32_t *private_roll) {
+    unsigned classes = (member->levels[0] != 0) + (member->levels[1] != 0) + (member->levels[2] != 0);
+    if (!classes) return 0;
+    unsigned share = (amount+classes/2)/classes;
+    return advance_member(game,campaign,member,classes,share ? share : 1,private_roll);
+}
+
+static unsigned distribute_experience(Campaign *campaign, const GameData *game, unsigned reward, bool companions) {
     /* CODE.2 +ddb6 and +de16 use the same exclusion mask for the
        divisor and the recipients. Paralysis excludes a living member. */
     unsigned eligible = 0;
@@ -1037,13 +1124,28 @@ unsigned campaign_share_experience(Campaign *campaign, const GameData *game, uns
     for (unsigned i = 0; i < campaign_size(campaign); ++i) {
         CampaignMember *member = &campaign->party[i];
         if (!campaign_participates(member)) continue;
-        unsigned classes = (member->levels[0] != 0) + (member->levels[1] != 0) + (member->levels[2] != 0);
-        if (!classes) continue;
-        unsigned share = (amount+classes/2)/classes;
-        if (!share) share = 1;
-        updates += advance_member(game, campaign, member, classes, share);
+        updates += credit_member(game,campaign,member,amount,NULL);
+    }
+    if (companions && campaign->waiting_mask) {
+        for (unsigned id=0;id<PARTY_TEMPLATES;++id) {
+            if (!waiting_for_party(campaign,id)) continue;
+            /* Fork the post-award stream without drawing from it. Key the
+               fork by stable identity, never slot, roster order or wall time. */
+            uint32_t roll=campaign->random ^ ((id+1)*UINT32_C(0x9e3779b9));
+            credit_member(game,campaign,campaign->departed+id,amount,&roll);
+        }
     }
     return updates;
+}
+
+unsigned campaign_award_experience(Campaign *campaign, const GameData *game, unsigned type) {
+    const uint8_t *npc = campaign_npc(game, type);
+    return npc ? distribute_experience(campaign,game,word(npc+0x23),
+                                      game->game_id==GD_STRAHD && game->improved_companions) : 0;
+}
+
+unsigned campaign_share_experience(Campaign *campaign, const GameData *game, unsigned reward) {
+    return distribute_experience(campaign,game,reward,false);
 }
 
 bool campaign_swap_slots(Campaign *campaign, unsigned first, unsigned second) {
@@ -1066,13 +1168,29 @@ void campaign_swap_members(Campaign *campaign) {
     campaign_swap_slots(campaign,0,1);
 }
 
+/* D+6888 and D+6ab0. Warrior rows coincide. Resolve immediately before
+   the save and retain the first minimum, even when later riders drain levels. */
+unsigned campaign_save_choice(const GameData *game, const CampaignMember *member,
+                              CampaignSave kind, SaveChoice *choice) {
+    SaveChoice best={0};
+    unsigned count=game->improved_saves ? PARTY_CLASSES : 1;
+    if ((unsigned)kind<=SAVE_PROJECTILE) {
+        for (unsigned i=0;i<count;++i) {
+            unsigned cls=member->classes[i], level=member->levels[i];
+            unsigned row=numeric_class(cls);
+            if (row>5 || !level || level>20) continue;
+            unsigned raw=game->original.saving_targets[kind][row<3 ? 0 : row-2][level-1];
+            if (raw && (!best.base || raw<best.base))
+                best=(SaveChoice){cls,level,raw,0,0};
+        }
+    }
+    best.prayer=member->divine.prayer_until && best.base>1;
+    if (choice) *choice=best;
+    return best.base-best.prayer;
+}
+
 unsigned campaign_save_target(const GameData *game, const CampaignMember *member, CampaignSave kind) {
-    /* D+0x6888 and D+0x6ab0, using the first class and its level. The
-       warrior rows are identical. Projectile callers can add modifiers. */
-    unsigned level = member->levels[0], cls = member->classes[0];
-    if (!level || level > 20 || cls > 5 || kind > SAVE_PROJECTILE) return 0;
-    unsigned target=game->original.saving_targets[kind][cls < 3 ? 0 : cls-2][level-1];
-    return member->divine.prayer_until && target>1 ? target-1 : target;
+    return campaign_save_choice(game,member,kind,NULL);
 }
 
 static unsigned class_level(const CampaignMember *member, unsigned class_id);
@@ -1080,6 +1198,7 @@ static unsigned class_level(const CampaignMember *member, unsigned class_id);
 /* CODE.2 C+22e40 returns one if none of the three class slots match.
    Use only after eligibility checks, e.g. for a thief using a scroll. */
 static unsigned effect_level(const CampaignMember *member, unsigned cls) {
+    if (cls==4 && bard(member)) return (member->levels[0]+1)/2;
     unsigned level = class_level(member,cls);
     return level ? level : 1;
 }
@@ -1087,6 +1206,7 @@ static unsigned effect_level(const CampaignMember *member, unsigned cls) {
 /* Divine effect scaling for the Paladin extension. Keep class checks,
    Turn Undead and scroll eligibility separate from prayer strength. */
 static unsigned prayer_level(const CampaignMember *member) {
+    if (druid(member)) return member->levels[0];
     unsigned level = class_level(member, 1);
     if (!level) return effect_level(member, 3);
     return level <= 8 ? 0 : level > 17 ? 9 : level-8;
@@ -1126,6 +1246,10 @@ static void advance_spell_ticks(Campaign *campaign, uint64_t ticks) {
             unsigned room=(unsigned)(pc->max_hp-pc->hp);
             pc->hp+=(int)(pulses<room ? pulses : room);
         }
+        if (pc->form && !campaign_participates(pc)) pc->form=0;
+        if (pc->verse_until && (pc->verse_until<=campaign->combat_tick || !campaign_participates(pc))) pc->verse_until=0;
+        if (pc->verse_ready<=campaign->combat_tick) pc->verse_ready=0;
+        if (pc->plane_until && pc->plane_until<=campaign->combat_tick) clear_plane(pc);
         expire_magic(pc,campaign->combat_tick);
         DivineState *d=&pc->divine;
         if (d->bless_until<=campaign->combat_tick) d->bless_until=0;
@@ -1163,10 +1287,12 @@ void campaign_advance_combat_observed(Campaign *campaign, double elapsed, unsign
                 if (pc->slow_poison_until > campaign->combat_tick+t && pulse%4) break;
                 if (impacts) impacts[i]=1;
                 campaign_hurt_member(pc,1);
+                if (campaign_defeated(campaign)) return;
             }
             if (pc->conditions & DISEASED) {
                 if (impacts) impacts[i]=3;
                 campaign_hurt_member(pc,3);
+                if (campaign_defeated(campaign)) return;
             }
         }
     }
@@ -1174,8 +1300,46 @@ void campaign_advance_combat_observed(Campaign *campaign, double elapsed, unsign
     campaign->combat_remainder = fmax(0, total-ticks*CAMPAIGN_TICK_SECONDS);
 }
 
+/* Revised admits the ordinary blunt and edged melee families, including
+   magic versions. Category 11 includes the rod and returning weapons. */
+static bool trained_melee(int id,const uint8_t *d) {
+    return d && (d[47]==9 || d[47]==10) && !ranged_only(id) &&
+           d[56] && d[57] && (d[53]&3)<=2;
+}
+
+/* Called only for a usable melee hand. Class and pairing permissions
+   have already been checked for this hand by campaign_hand_mask. */
+static WarriorFocus warrior_focus(const GameData *game,const CampaignMember *pc,unsigned hand) {
+    if (!game->expanded_warrior || game->game_id!=GD_STRAHD) return FOCUS_NONE;
+    int id=pc->inventory[HAND_RIGHT+hand], other=pc->inventory[HAND_RIGHT+1-hand];
+    bool revised=game->expanded_warrior==WARRIOR_REVISED;
+    const uint8_t *weapon=campaign_item(game,(unsigned)id);
+    if (revised ? !trained_melee(id,weapon) : (id<36 || id>46)) return FOCUS_NONE;
+    unsigned fighter=class_level(pc,0), ranger=class_level(pc,2);
+    const uint8_t *pair=campaign_item(game,(unsigned)other);
+    if (fighter>=7 && fighter<=20 && (other==-1 ||
+        (pair && pair[0x2f]==2 && (campaign_item(game,(unsigned)id)[0x35]&3)!=2)))
+        return FOCUS_FIGHTER;
+    if (ranger<7 || ranger>20 || hand!=1 || campaign_hand_mask(game,pc)!=3) return FOCUS_NONE;
+    if (revised) {
+        if (!trained_melee(other,pair) || (pair[53]&3)==2 || (weapon[53]&3)==2 ||
+            campaign_strength(pc)<2 || campaign_strength(pc)>23) return FOCUS_NONE;
+    } else if (id!=43 || other!=43) return FOCUS_NONE;
+    int body=pc->inventory[BODY_ARMOR];
+    if (!slot_accepts(game,pc,BODY_ARMOR,body)) return FOCUS_NONE;
+    GpBody material=gp_body(body);
+    return material==GP_CLOTH || material==GP_LEATHER || material==GP_ELVEN_CHAIN ?
+        FOCUS_RANGER : FOCUS_NONE;
+}
+
 CampaignHand campaign_hand(const GameData *game, const CampaignMember *member, unsigned hand) {
     CampaignHand result = {0};
+    if (member->form) {
+        if (hand || !druid(member) || !campaign_participates(member)) return result;
+        unsigned sides=member->form==WOLF_SHAPE ? 8 : member->form==RAVEN_SHAPE ? 2 : 3;
+        unsigned ticks=member->form==ADDER_SHAPE ? 12 : member->form==RAVEN_SHAPE ? 18 : 27;
+        return (CampaignHand){.usable=true,.dice=1,.sides=sides,.recovery=ticks};
+    }
     if (hand >= PARTY_HANDS || !campaign_can_act(member) || !(campaign_hand_mask(game, member) & (1u << hand)))
         return result;
     int id = member->inventory[HAND_RIGHT+hand];
@@ -1186,7 +1350,8 @@ CampaignHand campaign_hand(const GameData *game, const CampaignMember *member, u
     const uint8_t *weapon = campaign_item(game, (unsigned)id);
     if (!hand_weapon(id, weapon) || ranged_only(id) || !weapon[0x38] || !weapon[0x39]) return result;
     return (CampaignHand){true, weapon[0x38], weapon[0x39], weapon[0x3a],
-                          9u*((weapon[0x35] >> 2) & 15u)/divisor, campaign_strength_damage(game, member), weapon[0x37]};
+                          9u*((weapon[0x35] >> 2) & 15u)/divisor, campaign_strength_damage(game, member), weapon[0x37],
+                          warrior_focus(game,member,hand)};
 }
 
 bool campaign_attack_ready(const Campaign *campaign, const GameData *game) {
@@ -1199,10 +1364,11 @@ bool campaign_attack_ready(const Campaign *campaign, const GameData *game) {
 
 /* C+fd84, f5f8 and fe44. Include equipment and reachable pack contents.
    Unlike the payment predicate, a carried cursor belongs to no member.
-   Divide only after summing all half units. No rows beyond STR 18/100. */
+   Divide only after summing all half units. FE44 reuses the five
+   exceptional rows for effective scores 19 through 23. */
 unsigned campaign_load_band(const Campaign *campaign, const GameData *game, const CampaignMember *member) {
     unsigned strength = campaign_strength(member), pct = member->exceptional_strength;
-    if (strength < 2 || strength > 18) return 0;
+    if (strength < 2 || strength > 23) return 0;
     if (strength == 18 && pct)
         strength += pct <= 50 ? 1 : pct <= 75 ? 2 : pct <= 90 ? 3 : pct <= 99 ? 4 : 5;
     Purse load = {.sought = UINT16_MAX};
@@ -1214,13 +1380,26 @@ unsigned campaign_load_band(const Campaign *campaign, const GameData *game, cons
     return 4;
 }
 
+/* Only add missing melee damage. The normal mace and hammer +1 per
+   die are intrinsic. The elven sword already includes one of its two
+   points. Rod, Verzi and returning weapons already carry their bonus. */
+int campaign_magic_damage(const GameData *game,int id) {
+    if (!game->improved_weapons) return 0;
+    if (id!=105 && id!=158 && id!=159 && (id<244 || id>259)) return 0;
+    const uint8_t *row=campaign_item(game,(unsigned)id);
+    if (!row || row[55]>3 || !row[55]) return 0;
+    return row[55]-(id==105);
+}
+
 static int melee_target(const GameData *game,const CampaignMember *member,CampaignHand weapon,
                         int ac,CombatMath *m) {
     /* In C+0xc80c, the definition's unsigned modifier is added to the
-       required roll. Strength is subtracted. Preserve the observed signs. */
-    m->thac=campaign_thac0(member);
+       required roll. Only the optional rule reverses verified positive costs. */
+    m->thac=campaign_effective_thac0(game,member);
     m->ac=ac;
     m->weapon=weapon.weapon_modifier;
+    if (game->improved_weapons && m->weapon>0 && m->weapon<=3)
+        m->weapon=-m->weapon;
     m->str_hit=campaign_strength_attack(game,member);
     return m->thac-m->ac+m->weapon-m->str_hit;
 }
@@ -1236,6 +1415,13 @@ static void resolve_melee(const Campaign *campaign,const GameData *game,const Ca
     m->load=penalty[campaign_load_band(campaign,game,member)];
     m->slow=slowed ? -4 : 0;
     m->target=melee_target(game,member,weapon,ac,m)+m->load+m->slow;
+    /* Keep the modified die and its automatic boundaries unchanged.
+       Only bands 0 and 1 have a zero load penalty. */
+    if (game->expanded_warrior && game->game_id==GD_STRAHD &&
+        (weapon.focus==FOCUS_FIGHTER || (weapon.focus==FOCUS_RANGER && !m->load))) {
+        m->focus=weapon.focus;
+        --m->target;
+    }
     m->accessory=member->inventory[BODY_ACCESSORY]==0x54 ? 3 : 0;
     m->bless=member->divine.bless_until!=0;
     m->aid=member->divine.aid_until!=0;
@@ -1279,17 +1465,20 @@ CampaignAttack campaign_attack_against(Campaign *campaign,const GameData *game,u
         /* CODE.2+e621: indoors, the rear row needs reach. This is an
            attack predicate, not a restriction on potions or equipment. */
         if (indoor && index/PARTY_HANDS >= 2) {
+            if (member->form) continue;
             const uint8_t *item = campaign_item(game,(unsigned)member->inventory[HAND_RIGHT+hand]);
             if (!item || (item[0x35] & 3) != 2) continue;
         }
         outcome.member = index/PARTY_HANDS;
         outcome.hand = hand;
-        outcome.item = member->inventory[HAND_RIGHT+hand];
+        outcome.item = member->form ? -1 : member->inventory[HAND_RIGHT+hand];
         if (member->hand_ready[hand] > campaign->combat_tick) {
             outcome.status = ATTACK_RECOVERING;
             continue;
         }
+        member->verse_until=0;
         member->hand_ready[hand] = campaign->combat_tick+weapon.recovery;
+        if (member->form) member->hand_ready[1]=member->hand_ready[0];
         campaign->next_hand = (index+1)%(unsigned)hands;
         /* C+c85b changes the target. C+c8c1 modifies the die itself
            before the automatic hit/miss checks, even for an empty hand. */
@@ -1307,12 +1496,14 @@ CampaignAttack campaign_attack_against(Campaign *campaign,const GameData *game,u
         outcome.status = ATTACK_MISS;
         if (held || physical_hit(m->roll+m->bonus,m->target)) {
             outcome.status = ATTACK_HIT;
-            outcome.damage = campaign_damage_roll(campaign, weapon.dice, weapon.sides, weapon.per_die, weapon.strength_damage,&m->rolls);
+            m->magic_damage=campaign_magic_damage(game,outcome.item);
+            outcome.damage = campaign_damage_roll(campaign, weapon.dice, weapon.sides, weapon.per_die,
+                                                  weapon.strength_damage+m->magic_damage,&m->rolls);
             m->dice=weapon.dice; m->sides=weapon.sides; m->per_die=weapon.per_die;
             m->raw=outcome.damage; m->strength=weapon.strength_damage;
             /* Ordinary physical resistance at C+0xc910 reduces the result to
                the original minimum of one point. */
-            int id = member->inventory[HAND_RIGHT+hand];
+            int id = outcome.item;
             const uint8_t *item = campaign_item(game, (unsigned)id);
             unsigned category = item ? item[0x2f] : 9;
             uint32_t flags = dword(npc+0x31);
@@ -1378,17 +1569,30 @@ int campaign_target(Campaign *campaign, bool indoor, unsigned sector) {
     return -1;
 }
 
-static void drain_level(Campaign *campaign, const GameData *game, CampaignMember *pc);
+static unsigned drain_level(Campaign *campaign, const GameData *game, CampaignMember *pc);
 
 int campaign_strike_at(Campaign *campaign, const GameData *game, int type, bool indoor, unsigned sector) {
     int reflected;
     return campaign_strike_effects(campaign,game,type,indoor,sector,false,&reflected);
 }
 
+/* Only contact rider 2 has verified hostile poison provenance.
+   Do not modify the generic status target or apply this to bystanders. */
+static bool poison_guard(const GameData *game,const CampaignMember *pc,unsigned rider) {
+    return rider==2 && game->game_id==GD_STRAHD && game->expanded_warrior==WARRIOR_REVISED &&
+        pc->classes[0]==1 && pc->levels[0]>=1 && pc->levels[0]<=20 && campaign_participates(pc);
+}
+
 static bool failed_status(Campaign *campaign, const GameData *game, const CampaignMember *pc,
                           CombatMath *m,unsigned i) {
     m->saves[i]=campaign_roll(campaign,1,20,0,0);
-    m->thresholds[i]=campaign_save_target(game,pc,SAVE_STATUS);
+    m->thresholds[i]=campaign_save_choice(game,pc,SAVE_STATUS,&m->choices[i]);
+    if (i==1 && m->thresholds[i]>1 && !m->choices[i].prayer && verse_active(campaign))
+        --m->thresholds[i];
+    if (m->thresholds[i]>1 && poison_guard(game,pc,i)) {
+        m->choices[i].poison_guard=1;
+        --m->thresholds[i];
+    }
     return m->saves[i]<m->thresholds[i];
 }
 
@@ -1445,25 +1649,48 @@ int campaign_strike_observed(Campaign *campaign,const GameData *game,int type,bo
     int damage = campaign_damage_roll(campaign, npc[0x1e], npc[0x1f], npc[0x20], 0,&m->rolls);
     m->raw=damage;
     /* CODE.2 d78b..d9bb, attack flags in the original creature record. */
-    bool reflect=pc->negative_plane && ((npc[0x3a]&0x20) || (npc[0x3a]&6));
-    if (!reflect && (npc[0x3a]&2) && failed_status(campaign,game,pc,m,0)) drain_level(campaign,game,pc);
+    /* +d73b looks up Vladislav (template 8). The undead test
+       precedes his contact bypass, the drain-specific tests follow it. */
+    bool exempt=campaign->companion[member]==9;
+    bool reflect=pc->negative_plane && !pc->plane_spent && ((npc[0x3a]&0x20) || (!exempt && (npc[0x3a]&6)));
+    m->plane_block=!exempt && pc->negative_plane && (npc[0x3a]&2);
+    m->plane_discharge=reflect && !pc->plane_until;
+    if (!exempt && !m->plane_block && (npc[0x3a]&2) && failed_status(campaign,game,pc,m,0)) {
+        uint32_t xp[PARTY_CLASSES];
+        unsigned levels[PARTY_CLASSES];
+        for (unsigned j=0;j<PARTY_CLASSES;j++) {
+            levels[j]=pc->levels[j];
+            xp[j]=pc->experience[j];
+        }
+        m->old_max_hp=pc->max_hp;
+        m->drain_slot=drain_level(campaign,game,pc);
+        m->old_level=levels[m->drain_slot];
+        m->old_xp=xp[m->drain_slot];
+    }
     /* +d7e8..d8a5. Resolve before paralysis and disease. Do not wrap
        an unsigned attribute below zero on pathological repeated hits. */
-    if (!reflect && (npc[0x3a]&4) && failed_status(campaign,game,pc,m,4)) {
+    if (!exempt && !reflect && (npc[0x3a]&4) && failed_status(campaign,game,pc,m,4)) {
         if (campaign_strength(pc)) ++pc->strength_loss;
         pc->strength_recovery=campaign->combat_tick+10800u*campaign_roll(campaign,2,4,0,0);
     }
-    if ((npc[0x39]&32) && !(type == 17 && pc->race == 5)
+    /* D7A8 skips all remaining riders before their dice. The roster
+       identity follows the member through swaps and save restoration. */
+    if (!exempt && (npc[0x39]&32) && !(type == 17 && pc->race == 5)
         && pc->inventory[HAND_RIGHT] != HAND_LICH && pc->inventory[HAND_LEFT] != HAND_LICH
         && pc->inventory[ACCESSORY_LEFT] != 69 && pc->inventory[ACCESSORY_RIGHT] != 69
         && failed_status(campaign,game,pc,m,1)) pc->conditions |= PARALYZED;
-    if ((npc[0x39]&1) && failed_status(campaign,game,pc,m,2)) pc->conditions |= POISONED;
-    if ((npc[0x3a]&16) && pc->classes[0] != 1 && failed_status(campaign,game,pc,m,3)) pc->conditions |= DISEASED;
-    int dealt=campaign_hurt_member(pc,damage);
+    if (!exempt && (npc[0x39]&1) && failed_status(campaign,game,pc,m,2)) pc->conditions |= POISONED;
+    if (!exempt && (npc[0x3a]&16) && pc->classes[0] != 1 && failed_status(campaign,game,pc,m,3)) pc->conditions |= DISEASED;
+    /* D993 compares signed HP before Armor or temporary pools.
+       Skip the whole wound, then continue to the reflection check. */
+    m->contact_protected=exempt && pc->hp-damage<=10;
+    if (pc->form && !campaign_participates(pc)) pc->form=0;
+    int dealt=m->contact_protected ? 0 : campaign_hurt_member(pc,damage);
     m->absorbed=damage-dealt;
     /* C+d9bb reflects after contact saves and the incoming wound. */
     if (reflect) {
-        pc->negative_plane=false;
+        if (pc->plane_until) pc->plane_spent=true;
+        else clear_plane(pc);
         *reflected=campaign_roll(campaign,2,6,0,0);
     }
     return dealt;
@@ -1471,6 +1698,7 @@ int campaign_strike_observed(Campaign *campaign,const GameData *game,int type,bo
 
 int campaign_hurt_member(CampaignMember *member, int damage) {
     if (damage <= 0) return 0;
+    member->verse_until=0;
     /* C+0xcd69 uses the damage to wear out Armor independently of HP. */
     member->spell_armor = (unsigned)damage < member->spell_armor ? member->spell_armor-(unsigned)damage : 0;
     /* C+cd98 subtracts temporary HP after Armor wear. */
@@ -1481,12 +1709,14 @@ int campaign_hurt_member(CampaignMember *member, int damage) {
     member->drain_hp-=absorbed;
     if (!member->drain_hp) member->drain_until=0;
     damage-=(int)absorbed;
+    if (member->hp>0 && damage>=member->hp) member->just_died=true;
     member->hp = damage >= member->hp ? 0 : member->hp-damage;
+    if (member->form && !campaign_participates(member)) member->form=0;
     if (!member->hp) {
         member->conditions = 0;
         member->slow_poison_until = member->haste_until = 0;
         member->shield_until=member->scales_until=member->stoneskin=0;
-        member->negative_plane = false;
+        clear_plane(member);
         expire_magic(member,UINT64_MAX);
         member->divine=(DivineState){0};
     }
@@ -1502,12 +1732,15 @@ static unsigned class_level(const CampaignMember *member, unsigned class_id) {
 unsigned campaign_spell_slots(const GameData *game, const CampaignMember *member, unsigned book, unsigned tier) {
     /* D+0x6210, D+0x62b0: zero-indexed rows by class level minus one. */
     if (book >= SPELL_BOOKS || tier >= SPELL_TIERS) return 0;
+    if (bard(member)) return game->bard_mode && book==SPELL_MAGE && member->attributes[INTELLIGENCE]>=13 ?
+        bard_slots(member->levels[0],tier) : 0;
     /* C+0x5c1f bypasses the cleric Wisdom adjustment for class 1. */
     if (book == SPELL_PRIEST && member->classes[0] == 1) {
         unsigned level = member->levels[0];
         return level && level <= 20 ? game->original.paladin_slots[level-1][tier] : 0;
     }
-    unsigned level = class_level(member, book == SPELL_MAGE ? 4 : 3);
+    if (druid(member) && (!game->druid_mode || book!=SPELL_PRIEST || tier>=6)) return 0;
+    unsigned level = druid(member) ? member->levels[0] : class_level(member, book == SPELL_MAGE ? 4 : 3);
     if (!level || level > sizeof(game->original.mage_slots)/sizeof(game->original.mage_slots[0])) return 0;
     if (book == SPELL_MAGE) {
         unsigned value = member->attributes[INTELLIGENCE];
@@ -1588,9 +1821,38 @@ bool campaign_spell_supported(unsigned spell) {
         || spell == SPELL_CURE_LIGHT || spell == SPELL_CURE_SERIOUS || spell == SPELL_CURE_CRITICAL;
 }
 
+static bool nature_prayer(unsigned spell) {
+    switch (spell) {
+    case SPELL_CURE_LIGHT: case SPELL_DETECT_MAGIC: case SPELL_PRIEST_LIGHT:
+    case SPELL_MAGICAL_STONE: case SPELL_FLAME_BLADE: case SPELL_SLOW_POISON:
+    case SPELL_CURE_DISEASE: case SPELL_CURE_SERIOUS: case SPELL_NEUTRALIZE_POISON:
+    case SPELL_CURE_CRITICAL: case SPELL_HEAL: return true;
+    default: return false;
+    }
+}
+
+/* Reconcile plans and prepared copies separately. Never refill on a level change. */
+static void nature_book(const GameData *g, CampaignMember *pc) {
+    for (unsigned t=0;t<SPELL_TIERS;t++) {
+        unsigned plan=campaign_spell_slots(g,pc,SPELL_PRIEST,t),ready=plan;
+        for (unsigned j=0;j<SPELLS_PER_TIER;j++) {
+            unsigned k=t*SPELLS_PER_TIER+j;
+            uint8_t *state=&pc->spellbook[SPELL_PRIEST][k];
+            if (!nature_prayer(80+k) || !campaign_spell_slots(g,pc,SPELL_PRIEST,t)) { *state=255; continue; }
+            unsigned p=*state==255 ? 0 : *state&15, r=*state==255 ? 0 : *state>>4;
+            if (p>plan) p=plan;
+            if (r>ready) r=ready;
+            *state=(uint8_t)(p+16*r);
+            plan-=p; ready-=r;
+        }
+    }
+}
+
 bool campaign_plan_spell(const GameData *game, CampaignMember *member, unsigned spell, int change) {
     if (campaign_class_power(spell) || !campaign_spell_supported(spell) || !campaign_can_act(member) || (change != 1 && change != -1)) return false;
     unsigned book = spell/SPELLS_PER_BOOK, index = spell%SPELLS_PER_BOOK, tier = index/SPELLS_PER_TIER;
+    if (druid(member) && (member->form || !nature_prayer(spell))) return false;
+    if (bard(member) && (!bard_tier(spell) || bard_tier(spell)>member->levels[0])) return false;
     unsigned slots = campaign_spell_slots(game, member, book, tier);
     uint8_t *count = &member->spellbook[book][index];
     unsigned planned = *count & 15;
@@ -1601,10 +1863,30 @@ bool campaign_plan_spell(const GameData *game, CampaignMember *member, unsigned 
     return true;
 }
 
+/* CODE.2 +231c0 builds a selectable list. +23200 and +f2b4
+   admit two Elf exceptions. Planning and +23438 dispatch are separate. */
+bool campaign_mage_blocked(const GameData *game, const CampaignMember *member) {
+    int body=member->inventory[BODY_ARMOR];
+    if (body<0 || (member->race==5 && (body==16 || body==95))) return false;
+    const uint8_t *item=campaign_item(game,(unsigned)body);
+    return item && item[0x2f]==4;
+}
+
 CampaignCast campaign_spell_status(const GameData *game, const Campaign *campaign, unsigned caster, unsigned spell) {
+    if (spell<SPELLS_PER_BOOK && caster<campaign_size(campaign)
+        && campaign_mage_blocked(game,&campaign->party[caster])) return CAST_UNAVAILABLE;
+    return campaign_pending_status(game,campaign,caster,spell);
+}
+
+/* An already selected spell still needs a living caster, slots,
+   a ready copy and an available casting window. */
+CampaignCast campaign_pending_status(const GameData *game, const Campaign *campaign, unsigned caster, unsigned spell) {
     if (caster >= campaign_size(campaign) || !campaign_spell_supported(spell)) return CAST_UNAVAILABLE;
     const CampaignMember *member = &campaign->party[caster];
     unsigned book = spell/SPELLS_PER_BOOK, index = spell%SPELLS_PER_BOOK;
+    if (druid(member) && (!campaign_participates(member) || member->form || !nature_prayer(spell))) return CAST_UNAVAILABLE;
+    if (bard(member) && (!bard_tier(spell) || bard_tier(spell)>member->levels[0] || campaign_mage_blocked(game,member)))
+        return CAST_UNAVAILABLE;
     if (!campaign_can_act(member)) return CAST_UNAVAILABLE;
     if (campaign_class_power(spell)) {
         unsigned paladin=member->classes[0]==1 ? member->levels[0] : 0;
@@ -1655,12 +1937,49 @@ void campaign_missile_impact(Campaign *campaign, const GameData *game, unsigned 
     }
 }
 
+/* Only follow containers carried by current members. Convert a stock
+   entry to the existing identified storage representation through the
+   ordinary transaction, so taking it later cannot expose a duplicate. */
+static int identify_contents(Campaign *party,const GameData *game,int type,ContainerOwners *seen) {
+    int index=campaign_container_index(game,type);
+    if (index<0 || seen->groups[index]) return 0;
+    seen->groups[index]=true;
+    int count=0;
+    for (unsigned i=0;i<campaign_container_slots(game,index);++i) {
+        int child=campaign_container_item(party,game,index,i);
+        if (child<0) continue;
+        if (!campaign_container_known(party,index,i) &&
+            campaign_store_item(party,game,index,i,child,true)) ++count;
+        count+=identify_contents(party,game,child,seen);
+    }
+    return count;
+}
+
+static int identify_gear(Campaign *party,const GameData *game,unsigned caster,bool everyone) {
+    ContainerOwners seen={0};
+    int count=0;
+    for (unsigned m=0;m<campaign_size(party);++m) {
+        if (!everyone && m!=caster) continue;
+        CampaignMember *pc=party->party+m;
+        for (unsigned i=0;i<CAMPAIGN_SLOTS;++i) {
+            int type=pc->inventory[i];
+            if (type<0) continue;
+            if (!(pc->identified & (1u<<i))) {
+                pc->identified|=1u<<i;
+                ++count;
+            }
+            if (everyone) count+=identify_contents(party,game,type,&seen);
+        }
+    }
+    return count;
+}
+
 static CampaignCast cast_effect(Campaign *campaign, const GameData *game, unsigned caster,
-                                unsigned spell, int target, SpellResult *result) {
+                                unsigned spell, int target, bool party_identify, SpellResult *result, PartyTransfer *overflow) {
     if (campaign_self_spell(spell)) {
         if (target!=(int)caster) return CAST_INVALID_TARGET;
         if (campaign_spell_item(spell)>=0) {
-            if (!equip_magic(campaign,caster,spell,result)) return CAST_INVALID_TARGET;
+            if (!equip_magic(campaign,caster,spell,result,overflow)) return CAST_INVALID_TARGET;
         } else if (spell==SPELL_DRAW_STR || spell==SPELL_DRAW_DEX) {
             if (!draw_ability(campaign,caster,spell,result)) return CAST_INVALID_TARGET;
         } else if (spell==SPELL_DEATH) {
@@ -1711,20 +2030,16 @@ static CampaignCast cast_effect(Campaign *campaign, const GameData *game, unsign
         if (spell==SPELL_BLESS || spell==SPELL_HIDE_UNDEAD || spell==SPELL_AID || spell==SPELL_LAY_HANDS) {
             divine_member(campaign,caster,member,spell,result);
         } else if (spell == SPELL_IMPROVED_IDENTIFY) {
-            /* C+bef8 calls f238 for the caster's 21 top-level slots.
-               Leave other members, cursor, contents and empty slots alone. */
+            /* C+bef8 defaults to just the caster's 21 top-level slots. */
             if ((unsigned)target != caster) return CAST_INVALID_TARGET;
-            for (unsigned i = 0; i < CAMPAIGN_SLOTS; ++i) {
-                if (member->inventory[i] < 0 || (member->identified & (1u << i))) continue;
-                member->identified |= 1u << i;
-                ++result->amount;
-            }
+            result->amount=identify_gear(campaign,game,caster,party_identify);
         } else if (spell == SPELL_RAISE_DEAD) {
             --member->attributes[CONSTITUTION];
             result->amount = member->hp = 1;
         } else if (spell == SPELL_SLOW_POISON) {
             member->slow_poison_until = campaign->combat_tick + prayer_level(&campaign->party[caster])*1080;
         } else if (spell == SPELL_NEGATIVE_PLANE) {
+            clear_plane(member);
             member->negative_plane = true;
         } else if (spell == SPELL_CURE_DISEASE) {
             member->conditions &= ~DISEASED;
@@ -1763,20 +2078,14 @@ static CampaignCast cast_effect(Campaign *campaign, const GameData *game, unsign
             result->amount = cure_wounds(campaign,caster,member,spell);
         }
     }
+    campaign->party[caster].verse_until=0;
     campaign->spell_ready = campaign->combat_tick+64;
     return CAST_OK;
 }
 
 CampaignCast campaign_cast_spell(Campaign *campaign, const GameData *game, unsigned caster,
                                  unsigned spell, int target, SpellResult *result) {
-    *result = (SpellResult){0};
-    CampaignCast status = campaign_spell_status(game,campaign,caster,spell);
-    if (status != CAST_OK) return status;
-    status=cast_effect(campaign,game,caster,spell,target,result);
-    /* C+c6a8 returns -2. C+23758 skips copy consumption. */
-    if (status==CAST_OK && spell!=SPELL_TURN)
-        campaign->party[caster].spellbook[spell/SPELLS_PER_BOOK][spell%SPELLS_PER_BOOK] -= 0x10;
-    return status;
+    return campaign_cast_pending(campaign,game,caster,0,spell,target,false,result);
 }
 
 CampaignCast campaign_scroll_status(const GameData *game, const Campaign *party, unsigned caster,
@@ -1785,7 +2094,10 @@ CampaignCast campaign_scroll_status(const GameData *game, const Campaign *party,
         || !campaign_spell_supported(spell)) return CAST_UNAVAILABLE;
     const CampaignMember *pc=&party->party[caster];
     int item=pc->inventory[slot];
+    /* CODE.2 +216e0 checks +24478 before +26018. Recheck the
+       live pair when committing a previously selected target. */
     if (!campaign_can_act(pc) || campaign_scroll_spell(game,item)!=(int)spell
+        || !(campaign_hand_mask(game,pc)&(1u<<(slot-HAND_RIGHT)))
         /* C+242d8 and C+24388 also accept a level ten thief. */
         || (!class_level(pc,campaign_mage_scroll(item) ? 4 : 3) && class_level(pc,5)<10)
         || pc->hand_ready[slot-HAND_RIGHT]>party->combat_tick) return CAST_UNAVAILABLE;
@@ -1794,6 +2106,29 @@ CampaignCast campaign_scroll_status(const GameData *game, const Campaign *party,
 
 CampaignCast campaign_cast_scroll(Campaign *party, const GameData *game, unsigned caster, unsigned slot,
                                   unsigned spell, int target, SpellResult *result) {
+    if (!slot) { *result=(SpellResult){0}; return CAST_UNAVAILABLE; }
+    return campaign_cast_pending(party,game,caster,slot,spell,target,false,result);
+}
+
+CampaignCast campaign_cast_pending(Campaign *party,const GameData *game,unsigned caster,unsigned slot,
+                                   unsigned spell,int target,bool party_identify,SpellResult *result) {
+    return campaign_cast_draft(party,game,caster,slot,spell,target,party_identify,result,NULL);
+}
+
+CampaignCast campaign_cast_draft(Campaign *party,const GameData *game,unsigned caster,unsigned slot,
+                                 unsigned spell,int target,bool party_identify,SpellResult *result,
+                                 PartyTransfer *overflow) {
+    if (overflow) *overflow=(PartyTransfer){0};
+    if (!slot) {
+        *result=(SpellResult){0};
+        CampaignCast status=campaign_pending_status(game,party,caster,spell);
+        if (status!=CAST_OK) return status;
+        status=cast_effect(party,game,caster,spell,target,party_identify,result,overflow);
+        /* C+c6a8 returns -2. C+23758 skips copy consumption. */
+        if (status==CAST_OK && spell!=SPELL_TURN)
+            party->party[caster].spellbook[spell/SPELLS_PER_BOOK][spell%SPELLS_PER_BOOK] -= 0x10;
+        return status;
+    }
     *result=(SpellResult){0};
     CampaignCast status=campaign_scroll_status(game,party,caster,slot,spell);
     if (status!=CAST_OK) return status;
@@ -1801,7 +2136,7 @@ CampaignCast campaign_cast_scroll(Campaign *party, const GameData *game, unsigne
        must preserve the scroll, its identification bit and the pack. */
     Campaign draft=*party;
     campaign_set_item(&draft.party[caster],slot,-1,false);
-    status=cast_effect(&draft,game,caster,spell,target,result);
+    status=cast_effect(&draft,game,caster,spell,target,party_identify,result,overflow);
     if (status==CAST_OK && !result->amount &&
         (spell==SPELL_CURE_LIGHT || spell==SPELL_CURE_SERIOUS || spell==SPELL_CURE_CRITICAL
          || spell==SPELL_IMPROVED_IDENTIFY || (spell==SPELL_HEAL && !party->party[target].conditions)))
@@ -1851,7 +2186,10 @@ static unsigned preparation_time(const Campaign *campaign, bool include_prayers)
 }
 
 unsigned campaign_spell_rest_minutes(const Campaign *campaign) {
-    return preparation_time(campaign,true);
+    unsigned minutes=preparation_time(campaign,true);
+    for (unsigned i=0;i<campaign_size(campaign);i++)
+        if (campaign->party[i].spent_forms && campaign->party[i].hp>0 && minutes<730) return 730;
+    return minutes;
 }
 
 /* C+44d0 and 4bb7. Spend one ready copy per cast in party order,
@@ -1907,6 +2245,7 @@ void campaign_camp_step(Campaign *c, CampRest *r) {
 }
 
 static unsigned restore_spells(Campaign *campaign, unsigned minutes, bool gated, bool automated) {
+    stop_verse(campaign);
     /* C+468f clears paralysis before testing whether time must pass. */
     for (unsigned i = 0; i < campaign_size(campaign); ++i)
         campaign->party[i].conditions &= ~PARALYZED;
@@ -1952,6 +2291,14 @@ static unsigned restore_spells(Campaign *campaign, unsigned minutes, bool gated,
     return restored;
 }
 
+void druid_full_rest(Campaign *party,unsigned minutes) {
+    if (minutes<730) return;
+    for (unsigned i=0;i<campaign_size(party);i++) {
+        CampaignMember *pc=party->party+i;
+        if (druid(pc) && pc->hp>0) pc->form=pc->spent_forms=0;
+    }
+}
+
 unsigned campaign_rest_spells(Campaign *campaign, unsigned minutes) {
     return restore_spells(campaign,minutes,false,false);
 }
@@ -1968,6 +2315,8 @@ static const struct {
     uint8_t classes[PARTY_CLASSES];
     CreationClass kit;
 } profiles[CREATION_CLASSES] = {
+    [CREATE_DRUID] = {{DRUID_ID,255,255}, CREATE_CLERIC},
+    [CREATE_BARD] = {{BARD_ID,255,255}, CREATE_THIEF},
     [CREATE_FIGHTER] = {{0,255,255}, CREATE_FIGHTER},
     [CREATE_CLERIC] = {{3,255,255}, CREATE_CLERIC},
     [CREATE_MAGE] = {{4,255,255}, CREATE_MAGE},
@@ -2011,6 +2360,8 @@ const uint8_t *campaign_creation_slots(CreationClass profession) {
 bool campaign_creation_alignment(CreationClass profession, unsigned alignment) {
     const uint8_t *ids = campaign_creation_slots(profession);
     if (!ids || alignment >= CREATION_ALIGNMENTS) return false;
+    if (profession==CREATE_DRUID) return alignment==TRUE_NEUTRAL;
+    if (profession==CREATE_BARD) return alignment!=0 && alignment!=4;
     if (ids[0] == 1) return alignment == 0;
     for (unsigned i = 0; i < PARTY_CLASSES; ++i) {
         if (ids[i] == 5 && alignment == 0) return false;
@@ -2024,6 +2375,8 @@ static const OriginalStartingKit *starting_kit(const GameData *game, unsigned ra
     /* C+244e offers Cleric only after Thief then Fighter for half-elves.
        This unusual route uses the Fighter/Mage/Thief kit. */
     if (profession == CREATE_THIEF_FIGHTER_CLERIC && race != 1) return NULL;
+    if (profession==CREATE_DRUID && (!game->druid_mode || game->game_id!=GD_STRAHD || race>1)) return NULL;
+    if (profession==CREATE_BARD && (!game->bard_mode || game->game_id!=GD_STRAHD || race>1)) return NULL;
     profession = profiles[profession].kit;
     /* D+6fc forbids this combination for half-elves despite a spare
        equipment row at D+988. Only gnomes can select it. */
@@ -2037,7 +2390,25 @@ bool campaign_creation_class(const GameData *game, unsigned race, CreationClass 
     return starting_kit(game, race, profession) != NULL;
 }
 
+static unsigned druid_min(unsigned attr) {
+    return attr==WISDOM ? 12 : attr==CHARISMA ? 15 : 0;
+}
+
+static unsigned bard_min(unsigned attr) {
+    return attr==DEXTERITY ? 12 : attr==INTELLIGENCE ? 13 : attr==CHARISMA ? 15 : 0;
+}
+
 bool campaign_founder_valid(const GameData *game, const CampaignMember *member) {
+    if (bard(member) || druid(member)) {
+        if (druid(member) && member->levels[0]>DRUID_CAP) return false;
+        if (member->race>1 || member->base_exceptional_strength || !member->levels[0] || member->levels[0]>20 ||
+            member->levels[1] || member->levels[2] || member->experience[1] || member->experience[2]) return false;
+        for (unsigned i=0;i<ATTRIBUTES;i++) {
+            int value=member->base_attributes[i],mod=game->original.creation_modifiers[member->race][i];
+            const uint8_t *range=game->original.creation_bounds[member->race][i];
+            if (value<(int)(druid(member) ? druid_min(i) : bard_min(i)) || value<range[0]+mod || value>range[1]+mod) return false;
+        }
+    }
     for (unsigned k = 0; k < CREATION_CLASSES; ++k)
         if (!memcmp(member->classes, profiles[k].classes, sizeof(member->classes)))
             return campaign_creation_class(game, member->race, (CreationClass)k)
@@ -2081,9 +2452,9 @@ static void constrain_creation(const GameData *game, CampaignMember *member) {
        then raises any attributes below the selected class minima. */
     unsigned classes = 0, highest = 0, lowest = 20;
     int dice_max = 0;
-    for (unsigned i = 0; i < PARTY_CLASSES && member->classes[i] < 6; ++i) {
+    for (unsigned i = 0; i < PARTY_CLASSES && numeric_class(member->classes[i]) < 6; ++i) {
         unsigned level = member->levels[i];
-        dice_max += game->original.creation_dice[member->classes[i]]*level;
+        dice_max += game->original.creation_dice[numeric_class(member->classes[i])]*level;
         if (level > highest) highest = level;
         if (level < lowest) lowest = level;
         ++classes;
@@ -2096,7 +2467,7 @@ static void constrain_creation(const GameData *game, CampaignMember *member) {
         if (value < min) value = min;
         if (value > max) value = max;
         for (unsigned j = 0; j < classes; ++j) {
-            int minimum = game->original.creation_minima[member->classes[j]][i];
+            int minimum = druid(member) ? (int)druid_min(i) : bard(member) ? (int)bard_min(i) : game->original.creation_minima[member->classes[j]][i];
             if (value < minimum) value = minimum;
         }
         member->base_attributes[i] = member->attributes[i] = (uint8_t)value;
@@ -2107,7 +2478,7 @@ static void constrain_creation(const GameData *game, CampaignMember *member) {
     member->base_exceptional_strength = member->exceptional_strength;
     /* C+36ac selects the warrior row even for Cleric/Ranger. */
     unsigned hp_class = member->classes[1] == 2 ? 2 : member->classes[0];
-    int con = creation_constitution(game, hp_class, member->attributes[CONSTITUTION]);
+    int con = creation_constitution(game, numeric_class(hp_class), member->attributes[CONSTITUTION]);
     int hp_bonus = (con > 0 ? con : 0)*(int)highest;
     int min_hp = (int)lowest+hp_bonus, max_hp = dice_max/(int)classes+hp_bonus;
     if (member->max_hp < min_hp) member->max_hp = min_hp;
@@ -2137,7 +2508,60 @@ static void refresh_prayers(const GameData *game, CampaignMember *member, unsign
 
 /* C+d1e0. Keep the final class record readable for the legacy save validator.
    A lethal level drain is distinct from an ordinary death for Raise Dead. */
-static void drain_level(Campaign *campaign, const GameData *game, CampaignMember *pc) {
+/* Clamp the plan and prepared copies separately. Editing a plan only
+   affects prepared copies after rest, just like the normal Mage book. */
+static void bard_book(CampaignMember *pc) {
+    unsigned level=pc->levels[0];
+    for (unsigned tier=0;tier<SPELL_TIERS;++tier) {
+        unsigned plan=bard_slots(level,tier),ready=plan;
+        for (unsigned j=0;j<SPELLS_PER_TIER;++j) {
+            unsigned i=tier*SPELLS_PER_TIER+j;
+            uint8_t *spell=&pc->spellbook[SPELL_MAGE][i];
+            if (!bard_tier(i) || level<bard_tier(i)) {*spell=255;continue;}
+            if (*spell==255) *spell=0;
+            unsigned n=*spell&15,r=*spell>>4;
+            if (n>plan) n=plan;
+            if (r>ready) r=ready;
+            *spell=(uint8_t)(n+(r<<4));
+            plan-=n;
+            ready-=r;
+        }
+    }
+}
+
+bool druid_save_valid(const GameData *game,const CampaignMember *pc) {
+    if (!druid(pc) || !campaign_founder_valid(game,pc) || pc->form>ADDER_SHAPE || pc->spent_forms>7) return false;
+    if (pc->form && (pc->levels[0]<7 || !campaign_participates(pc) || !(pc->spent_forms&(1u<<(pc->form-1))) ||
+        pc->magic_until[0] || pc->magic_until[1] || pc->hand_ready[0]!=pc->hand_ready[1])) return false;
+    unsigned n=pc->levels[0];
+    if (pc->attributes[WISDOM]<12 || pc->attributes[CHARISMA]<15) return false;
+    if (pc->experience[0]<druid_xp[n-1] || (n<DRUID_CAP && pc->experience[0]>=druid_xp[n])) return false;
+    for (unsigned i=HAND_RIGHT;i<=HEAD_ARMOR;i++) {
+        /* Spell-created weapons are never manually equippable. hands_valid
+           checks the timer and both hands in the enclosing save reader. */
+        if (i<=HAND_LEFT && pc->inventory[i]==HAND_FLAME && pc->magic_until[i-HAND_RIGHT]) continue;
+        if (!slot_accepts(game,pc,i,pc->inventory[i])) return false;
+    }
+    CampaignMember copy=*pc;
+    nature_book(game,&copy);
+    memset(copy.spellbook[SPELL_MAGE],255,sizeof copy.spellbook[SPELL_MAGE]);
+    return !memcmp(copy.spellbook,pc->spellbook,sizeof copy.spellbook);
+}
+
+bool bard_save_valid(const GameData *game,const CampaignMember *pc) {
+    if (!bard(pc) || !campaign_founder_valid(game,pc)) return false;
+    unsigned n=pc->levels[0];
+    const uint16_t *xp=game->original.xp_thresholds[5];
+    if (pc->experience[0]<xp[n-1]*1000u || (n<20 && pc->experience[0]>=xp[n]*1000u)) return false;
+    for (unsigned i=HAND_RIGHT;i<=BODY_ARMOR;++i)
+        if (!slot_accepts(game,pc,i,pc->inventory[i])) return false;
+    CampaignMember copy=*pc;
+    bard_book(&copy);
+    memset(copy.spellbook[SPELL_PRIEST],255,sizeof copy.spellbook[SPELL_PRIEST]);
+    return !memcmp(copy.spellbook,pc->spellbook,sizeof copy.spellbook);
+}
+
+static unsigned drain_level(Campaign *campaign, const GameData *game, CampaignMember *pc) {
     /* C+d20a and C+d249 draw once, even with a unique highest level.
        The three-class branch keeps that draw if two classes tie. */
     unsigned count=pc->levels[2] ? 3 : pc->levels[1] ? 2 : 1;
@@ -2147,21 +2571,28 @@ static void drain_level(Campaign *campaign, const GameData *game, CampaignMember
         for (unsigned j=0;j<count;++j) if (j!=i && pc->levels[j]>=pc->levels[i]) highest=false;
         if (highest) slot=i;
     }
-    unsigned level = pc->levels[slot], cls = pc->classes[slot];
+    unsigned level = pc->levels[slot], cls = numeric_class(pc->classes[slot]);
     if (level <= 1) {
         pc->drained_fatal = true;
         campaign_hurt_member(pc,pc->hp+(int)pc->divine.aid_hp+(int)pc->drain_hp);
-        return;
+        return slot;
     }
+    /* D1E0 never writes the attack byte. Capture Original even while
+       Improved progression is selected and retain it across repeated loss. */
+    unsigned original=pc->retained_thac0 ? pc->retained_thac0-1u : campaign_thac0(pc);
     --pc->levels[slot];
+    if (pc->levels[slot]<7) pc->form=0;
+    if (druid(pc)) nature_book(game,pc);
+    if (bard(pc)) bard_book(pc);
+    pc->retained_thac0=original==campaign_thac0(pc) ? 0 : (uint8_t)(original+1);
     const uint16_t *xp = game->original.xp_thresholds[cls];
-    pc->experience[slot] = (xp[level-2]+xp[level-1])*500u;
+    pc->experience[slot] = druid(pc) ? (druid_xp[level-2]+druid_xp[level-1])/2 : (xp[level-2]+xp[level-1])*500u;
     /* C+d0b0 rolls against the class die, then clamps maximum HP
        to the C+cf88 ceiling. Current HP is only clipped to that maximum. */
     unsigned con=pc->attributes[CONSTITUTION];
     int ceiling=0;
     for (unsigned i=0;i<count;++i) {
-        unsigned id=pc->classes[i];
+        unsigned id=numeric_class(pc->classes[i]);
         int mod=game->original.drain_constitution[19*(id/3)+con];
         for (unsigned n=1;n<=pc->levels[i];++n)
             ceiling+=mod+(n<10 ? game->original.drain_dice[id] : 3);
@@ -2175,7 +2606,8 @@ static void drain_level(Campaign *campaign, const GameData *game, CampaignMember
     if (pc->max_hp>ceiling) pc->max_hp=ceiling;
     if (pc->max_hp<1) pc->max_hp=1;
     if (pc->hp>pc->max_hp) pc->hp=pc->max_hp;
-    if (cls==3 || cls==1) refresh_prayers(game,pc,level-1);
+    if (!druid(pc) && (cls==3 || cls==1)) refresh_prayers(game,pc,level-1);
+    return slot;
 }
 
 bool campaign_template(const GameData *game, unsigned id, CampaignMember *out) {
@@ -2193,12 +2625,18 @@ bool campaign_template(const GameData *game, unsigned id, CampaignMember *out) {
 }
 
 static unsigned advance_member(const GameData *game, Campaign *campaign, CampaignMember *member,
-                               unsigned classes, unsigned share) {
+                               unsigned classes, unsigned share, uint32_t *private_roll) {
+    /* DOS DFD3/DFE3 refresh on participation, even for minimum shares.
+       A credited waiting member participates under the Enhanced rule.
+       The resulting levels supply the score until the next drain. */
+    member->retained_thac0=0;
     unsigned changes = 0;
     for (unsigned slot = 0; slot < classes; ++slot) {
-        unsigned previous = member->levels[slot], cls = member->classes[slot];
+        unsigned previous = member->levels[slot], cls = numeric_class(member->classes[slot]);
         if (!previous || cls >= sizeof(game->original.creation_dice)) continue;
-        member->experience[slot] += share;
+        if ((private_roll || druid(member)) && member->experience[slot]>UINT32_MAX-share)
+            member->experience[slot]=UINT32_MAX;
+        else { member->experience[slot] += share; }
         uint32_t threshold;
         while ((threshold = campaign_next_level_xp(game, member, slot)) && member->experience[slot] >= threshold)
             ++member->levels[slot];
@@ -2207,13 +2645,28 @@ static unsigned advance_member(const GameData *game, Campaign *campaign, Campaig
 
         /* C+0xdf47 passes the new class level, even for the other class in
            a cleric's record. Mage preparation capacity is read live. */
-        if (cls == 1 || has_class(member, 3)) refresh_prayers(game, member, level);
-        int roll = campaign_roll(campaign, 1, game->original.creation_dice[cls], 0, 0);
+        if (cls == 1 || has_class(member, 3)) {
+            if (!private_roll) refresh_prayers(game, member, level);
+            else {
+                /* Unlock new prayer choices without preparing, refilling or
+                   erasing anything already in the book. */
+                CampaignMember available=*member;
+                refresh_prayers(game,&available,level);
+                for (unsigned i=0;i<sizeof member->spellbook[SPELL_PRIEST];++i)
+                    if (member->spellbook[SPELL_PRIEST][i]==0xff && available.spellbook[SPELL_PRIEST][i]!=0xff)
+                        member->spellbook[SPELL_PRIEST][i]=0;
+            }
+        }
+        if (druid(member)) nature_book(game,member);
+        if (bard(member)) bard_book(member);
+        unsigned sides=game->original.creation_dice[cls];
+        int roll = private_roll ? die_face(private_roll,sides) : campaign_roll(campaign,1,sides,0,0);
         unsigned cap = cls <= 3 ? 10 : 11;
         int fixed = cls < 3 ? 3 : cls == 4 ? 1 : 2;
         int gain = (level < cap ? roll : fixed)+creation_constitution(game, cls, member->attributes[CONSTITUTION]);
         if (gain < 1) gain = 1;
         gain /= (int)classes;
+        if (private_roll && gain>INT_MAX-member->max_hp) gain=INT_MAX-member->max_hp;
         member->hp += gain;
         member->max_hp += gain;
         ++changes;
@@ -2229,7 +2682,8 @@ bool campaign_create_member(Campaign *random, const GameData *game, CampaignMemb
         if (kit->items[i] >= 0 && !campaign_item(game, (unsigned)kit->items[i])) return false;
     CampaignMember next = {.race = (uint8_t)race, .portrait_offset = 0, .base_armor_class = 10};
     memcpy(next.classes, profiles[profession].classes, sizeof(next.classes));
-    if (!campaign_creation_alignment(profession, 0)) next.alignment = 1;
+    if (profession==CREATE_DRUID) next.alignment=TRUE_NEUTRAL;
+    else if (!campaign_creation_alignment(profession, 0)) next.alignment = 1;
     unsigned classes = 1+(next.classes[1] != 255)+(next.classes[2] != 255);
     for (unsigned i = 0; i < classes; ++i) {
         next.experience[i] = 35004/classes;
@@ -2248,8 +2702,8 @@ bool campaign_create_member(Campaign *random, const GameData *game, CampaignMemb
         next.exceptional_strength = (unsigned)campaign_roll(random, 1, 100, 0, 0);
     int hp = 0;
     for (unsigned i = 0; i < classes; ++i)
-        hp += campaign_roll(random, next.levels[i], game->original.creation_dice[next.classes[i]], 0, 0);
-    int original_hp = hp/(int)classes+creation_constitution(game, next.classes[classes-1], next.attributes[CONSTITUTION]);
+        hp += campaign_roll(random, next.levels[i], game->original.creation_dice[numeric_class(next.classes[i])], 0, 0);
+    int original_hp = hp/(int)classes+creation_constitution(game, numeric_class(next.classes[classes-1]), next.attributes[CONSTITUTION]);
     next.max_hp = signed_word((const uint8_t[]){(uint8_t)original_hp, (uint8_t)((uint32_t)original_hp >> 8)});
     constrain_creation(game, &next);
 
@@ -2261,6 +2715,23 @@ bool campaign_create_member(Campaign *random, const GameData *game, CampaignMemb
         static const uint8_t known[] = {0,4,5,6,10,11,12,22,24,27,30,33,41};
         for (unsigned i = 0; i < sizeof(known); ++i) next.spellbook[SPELL_MAGE][known[i]] = 0;
         next.inventory[0] = 0xa6; /* Adventure import puts the book here at C+0x16c27. */
+    }
+    if (profession==CREATE_DRUID) {
+        for (unsigned j=0;j<CAMPAIGN_SLOTS;j++) next.inventory[j]=-1;
+        next.inventory[HEAD_ARMOR]=26;
+        next.inventory[BODY_ARMOR]=12;
+        next.inventory[HAND_RIGHT]=38;
+        next.inventory[0]=43;
+        next.inventory[1]=164;
+        nature_book(game,&next);
+        next.spellbook[SPELL_PRIEST][1]=0x11;
+        next.spellbook[SPELL_PRIEST][6]=0x11;
+        next.spellbook[SPELL_PRIEST][11]=0x11;
+    }
+    if (profession==CREATE_BARD) {
+        bard_book(&next);
+        next.inventory[HAND_LEFT]=-1; next.inventory[1]=166;
+        for (unsigned i=0;i<PACK_SLOTS;i++) if (next.inventory[i]==50) next.inventory[i]=-1;
     }
     if (profession == CREATE_PALADIN) refresh_prayers(game, &next, next.levels[0]);
     if (has_class(&next, 3)) refresh_prayers(game, &next, class_level(&next, 3));
@@ -2291,7 +2762,8 @@ unsigned campaign_decline_flag(unsigned id) {
 
 bool campaign_recruit_available(const Campaign *campaign, unsigned id) {
     if (!campaign_supported_companion(id) || (campaign->waiting_mask & (1u<<id))) return false;
-    if (id == 2 && (!campaign_flag(campaign,48) || campaign_flag(campaign,65))) return false;
+    /* Mischa can give away the gate key (65) before joining. */
+    if (id == 2 && (!campaign_flag(campaign,48) || (campaign->departed_mask & (1u<<id)))) return false;
     if (campaign_flag(campaign,4+id) || campaign_flag(campaign,15+id)
         || (campaign_decline_flag(id) && campaign_flag(campaign,campaign_decline_flag(id)))) return false;
     for (unsigned i = 0; i < PARTY_CAPACITY; ++i)
@@ -2306,6 +2778,7 @@ static void retire(Campaign *draft, unsigned slot, CampaignMember *incoming, Par
     unsigned id = draft->companion[slot]-1;
     CampaignMember *outgoing = &draft->party[slot];
     expire_magic(outgoing,UINT64_MAX);
+    if (outgoing->plane_until) clear_plane(outgoing);
     unsigned free_slot = 0;
     for (unsigned i = 0; i < CAMPAIGN_SLOTS; ++i) {
         int item = outgoing->inventory[i];
@@ -2422,7 +2895,7 @@ const char *campaign_tavern(Campaign *party, const GameData *game, unsigned slot
         if (id>=PARTY_TEMPLATES || !campaign_flag(&draft,4+id) || campaign_flag(&draft,15+id)
             || (draft.departed_mask & (1u<<id)) || !campaign_can_act(pc)
             || pc->portrait_offset>=2*PORTRAIT_SEX_STRIDE) return "This companion cannot travel.";
-        if (id==2 || id==8) return "This companion has a scripted departure.";
+        if (id==8) return "This companion has a scripted departure.";
         for (unsigned j=0; j<CAMPAIGN_SLOTS; ++j) {
             int type=pc->inventory[j];
             ContainerOwners seen={0};
@@ -2513,6 +2986,10 @@ bool campaign_begin_fresh(Campaign *campaign, GameData *game,
             for (unsigned j = 0; j < ATTRIBUTES; ++j)
                 if (member->attributes[j] < game->original.creation_minima[member->classes[slot]][j])
                     return entry_error(game, "Class ability minimum not met");
+        if (druid(member) && (!campaign_founder_valid(game,member) || member->attributes[WISDOM]<12 || member->attributes[CHARISMA]<15))
+            return entry_error(game,"Druid requirements not met");
+        if (bard(member)) for (unsigned j=0;j<ATTRIBUTES;j++)
+            if (member->attributes[j]<bard_min(j)) return entry_error(game,"Bard ability minimum not met");
         if (!member->name[0] || member->hp <= 0 || member->hp != member->max_hp
             || member->alignment >= CREATION_ALIGNMENTS || member->portrait_offset < 0
             || (unsigned)member->portrait_offset/PORTRAIT_SEX_STRIDE != member->sex
@@ -2528,7 +3005,7 @@ bool campaign_begin_fresh(Campaign *campaign, GameData *game,
         for (unsigned k = 0; k < CREATION_CLASSES; ++k)
             if (!memcmp(party[i].classes, profiles[k].classes, sizeof(party[i].classes)))
                 kit[i] = profiles[k].kit;
-    if (party[0].race == party[1].race && kit[0] == kit[1]) {
+    if (druid(party)==druid(party+1) && party[0].race == party[1].race && kit[0] == kit[1]) {
         for (unsigned i = 0; i < 10; ++i) {
             const uint8_t *item = campaign_item(game, (unsigned)next.party[1].inventory[i]);
             if (item && item[0x2f] == 1) next.party[1].inventory[i] = -1;

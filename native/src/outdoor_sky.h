@@ -232,12 +232,14 @@ static OutdoorSky *outdoor_sky(App *a,bool join) {
     return sky;
 }
 
-static uint32_t outdoor_pixel(const Environment *env,const SceneCamera *camera,
-                              SceneSlope slope,double offset) {
+static double sky_longitude(const SceneCamera *camera,SceneSlope slope,double offset) {
     /* Use the world ray, including horizontal offset when pitched. Increasing
        DOS heading runs backwards through the indexed panorama. */
     double heading=camera->yaw-PI*.5-atan2(offset,slope.forward);
-    double longitude=-heading*(SKY_WIDTH/(2*PI));
+    return -heading*(SKY_WIDTH/(2*PI));
+}
+
+static uint32_t outdoor_sample(const Environment *env,SceneSlope slope,double offset,double longitude) {
     int column=(int)floor(longitude);
     unsigned x=(unsigned)((column%SKY_WIDTH+SKY_WIDTH)%SKY_WIDTH);
     double elevation=slope.rise/sqrt(slope.forward*slope.forward+offset*offset+slope.rise*slope.rise);
@@ -255,5 +257,10 @@ static uint32_t outdoor_pixel(const Environment *env,const SceneCamera *camera,
         return base;
     }
     return drifting_sky(sky,&env->air,base,x,y,x+(longitude-column),DOME_H-1-elevation*302);
+}
+
+static uint32_t outdoor_pixel(const Environment *env,const SceneCamera *camera,
+                              SceneSlope slope,double offset) {
+    return outdoor_sample(env,slope,offset,sky_longitude(camera,slope,offset));
 }
 #endif

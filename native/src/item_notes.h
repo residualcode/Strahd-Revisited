@@ -145,26 +145,31 @@ static void armour_notes(const GameData *game,const CampaignMember *pc,int id,co
         break;
     }
     if (text) strcpy(n->text,text);
+    bool heavy=game->improved_equipment && gp_fighter_thief(pc) && gp_body(id)==GP_HEAVY;
+    if (heavy) {
+        GpDecision fit=gp_decide(game,NULL,pc,GP_WEAR,id);
+        strcpy(n->text,fit.allowed ? "Heavy armour. Lock picks still work. You cannot inspect mechanisms." : fit.reason);
+    }
     if (kind<=4 || kind==8) {
         snprintf(n->detail,sizeof n->detail,"Armour class %+d   /   Lower is better",(int)(int8_t)d[52]-d[55]);
         if (d[55]) snprintf(n->hint,sizeof n->hint,"Includes enchantment +%u",d[55]);
+        else if (heavy) strcpy(n->hint,"Remove before returning to Original.");
         else if (kind==4) strcpy(n->hint,id==12 || id==16 ? "Thieves can wear this armour." : "Unsuitable for thieves or pure mages.");
         else if (kind==2) strcpy(n->hint,"No second shield or two-handed weapon.");
     } else strcpy(n->detail,"Right-click in your pack to equip.");
 }
 
-/* Projectiles use the ammunition bonus. Melee uses the item's modifier
-   on the required hit roll, never as flat damage. No size-based dice. */
-static void weapon_notes(const GameData *game,const CampaignMember *pc,int id,const uint8_t *d,ItemNotes *n) {
+/* Show the equipped rule once, before Strength and target defences. */
+static void weapon_notes(const GameData *game,const CampaignMember *pc,int id,const uint8_t *d,ItemNotes *n,bool ascending) {
     bool arrow=d[47]==15, bow=id==48, thrown=id==46 || id==47 || id==87 || id==89 || id==90 || id==MAGIC_STONE;
     bool two=(d[53]&3)==2;
     strcpy(n->type,arrow ? "Arrow" : thrown ? "Thrown weapon" : two ? "Two hands" : "One hand");
     const char *text;
-    if (arrow) text=id==88 ? "Slays undead on impact. Other foes take arrow damage." :
+    if (arrow) text=id==88 ? "The original arrow has no damage roll, even against undead." :
                              "Bow ammunition. An empty belt quiver draws spare arrows from your pack.";
     else if (bow) text="Equip a quiver on your belt. Aim and click the bow hand to fire an arrow.";
     else if (thrown) text=id==90 ? "Adds 20 lightning damage unless resisted. Pick it up after throwing." :
-        id==87 || id==89 ? "Aim and click the hand to throw. It stays in your hand." :
+        id==87 || id==89 ? "Reverses course once. Can hit on the way back." :
         id==MAGIC_STONE ? "A stone charged with a prayer. Aim and click the holding hand to throw." :
                             "Aim and click the hand to throw. Retrieve it where it lands.";
     else if (id==ROD_OF_SMITING) text="Bypasses normal weapon resistance. Deals 14-28 damage against golems.";
@@ -188,16 +193,29 @@ static void weapon_notes(const GameData *game,const CampaignMember *pc,int id,co
         text="A broad cutting blade. Leaves one hand free. Clerics cannot wield it.";
     else text="An edged weapon for close combat. Clerics cannot attack with it.";
     strcpy(n->text,text);
-    const uint8_t *dice=arrow && !d[56] ? campaign_item(game,48) : d;
-    unsigned bonus=arrow || thrown ? d[55] : 0;
+    if (arrow || bow) {
+        if (game->improved_archery) {
+            unsigned magic=arrow ? d[55] : 0;
+            if (id==88) strcpy(n->text,"Bow shots slay susceptible undead. Protected foes take normal arrow damage.");
+            snprintf(n->detail,sizeof n->detail,"Bow damage %u-%u%s",1+magic,6+magic,
+                     magic ? " including magic" : bow ? " plus arrow magic" : "");
+        } else strcpy(n->detail,"Arrows have no damage roll in this game.");
+        strcpy(n->hint,arrow ? "Belt quiver   /   One arrow per shot" : "Requires a belt quiver");
+        return;
+    }
+    const uint8_t *dice=d;
+    unsigned bonus=thrown ? d[55] : (unsigned)campaign_magic_damage(game,id);
     if (dice && dice[56] && dice[57]) {
         unsigned lo=dice[56]*(1u+dice[58])+bonus,hi=dice[56]*(dice[57]+dice[58])+bonus;
-        if (arrow) snprintf(n->detail,sizeof n->detail,"Damage %u-%u   /   Composite bow",lo,hi);
-        else snprintf(n->detail,sizeof n->detail,"Base damage %u-%u   /   %.1f s delay",lo,hi,
+        snprintf(n->detail,sizeof n->detail,"Base damage %u-%u   /   %.1f s delay",lo,hi,
                       (thrown ? 18 : 9*((d[53]>>2)&15))*CAMPAIGN_TICK_SECONDS);
     }
     const char *fit=arrow ? "Belt quiver" : campaign_class_permits(game,pc,id) ? "Can wield" : "Cannot wield";
-    if (d[55]) snprintf(n->hint,sizeof n->hint,"%s   /   %s +%u",fit,arrow || thrown ? "Damage includes" : "Enchantment (hit target)",d[55]);
+    if (game->improved_weapons && !thrown && d[55] && d[55]<=3)
+        snprintf(n->hint,sizeof n->hint,"%s   /   Hit +%u, damage includes magic",fit,d[55]);
+    else if (ascending && !thrown && d[55])
+        snprintf(n->hint,sizeof n->hint,"%s   /   Magic attack -%u",fit,d[55]);
+    else if (d[55]) snprintf(n->hint,sizeof n->hint,"%s   /   %s +%u",fit,thrown ? "Damage includes" : "Enchantment (hit target)",d[55]);
     else snprintf(n->hint,sizeof n->hint,"%s   /   %s",fit,arrow ? "One arrow per shot" : thrown || bow ?
                   "Aim before firing" : "Strength applies to damage");
 }
@@ -211,6 +229,8 @@ static void describe_item(const GameData *game,const Campaign *party,const Campa
     strcpy(n->type,equipped ? "Equipped" : "Backpack");
     if (!known && id!=166 && campaign_magical_item(game,id)) {
         strcpy(n->text,"Give it to the caster of Improved Identify. Keep it outside containers when casting.");
+        if (game->improved_equipment && gp_fighter_thief(pc) && d[47]==4)
+            strcpy(n->hint,"Heavy armour blocks inspection. Picks still work.");
         if (campaign_senses(party,SENSE_MAGIC)) strcpy(n->detail,"Detect Magic reveals an aura.");
         return;
     }
@@ -227,7 +247,7 @@ static void describe_item(const GameData *game,const Campaign *party,const Campa
     else if (kind==1) strcpy(n->text,"This container has no accessible storage in this version.");
     else if (kind>=2 && kind<=8) armour_notes(game,pc,id,d,n);
     else if ((kind>=9 && kind<=11) || kind==15 || id==48 || id==90 || id==MAGIC_STONE)
-        weapon_notes(game,pc,id,d,n);
+        weapon_notes(game,pc,id,d,n,false);
     else if (kind==12 || id==50) {
         strcpy(n->type,id==50 ? "Lock picks" : "Key");
         strcpy(n->text,id==50 ? object_note(id) : "Fits a matching lock. A key ring lets you try its keys together.");
@@ -268,17 +288,76 @@ static void describe_item(const GameData *game,const Campaign *party,const Campa
     }
 }
 
+/* The right-click shortcut chooses the destination, validates both slots
+   and applies the hand mask. Inventory pauses simulation. Cache the
+   result until the hovered slot changes or another input can edit it. */
+static const char *armour_comparison(App *a,const Campaign *party,unsigned member,unsigned slot) {
+    unsigned key=1+member*CAMPAIGN_SLOTS+slot;
+    char *text=a->armour_preview.text;
+    if (a->armour_preview.key==key) return text;
+    a->armour_preview.key=key;
+    const CampaignMember *pc=party->party+member;
+    for (unsigned i=PACK_SLOTS;i<CAMPAIGN_SLOTS;++i) {
+        int id=pc->inventory[i];
+        if (id>=0 && !(pc->identified&(1u<<i)) && campaign_magical_item(&a->game,id)) {
+            strcpy(text,"Identify worn gear to compare AC.");
+            return text;
+        }
+    }
+    Campaign trial=*party;
+    if (!campaign_equip_pack(&trial,&a->game,member,slot)) {
+        strcpy(text,"No legal equipment slot.");
+        return text;
+    }
+    int before=ascending_ac(campaign_current_ac(party,&a->game,pc));
+    int after=ascending_ac(campaign_current_ac(&trial,&a->game,trial.party+member));
+    snprintf(text,sizeof a->armour_preview.text,"AC %d    New AC %d    Change %+d",before,after,after-before);
+    return text;
+}
+
+static const char *ascending_spell(unsigned id) {
+    switch (id) {
+    case SPELL_ARMOR: return "Unarmoured AC 14 or better until damage reaches 8 plus target mage level.";
+    case SPELL_SHIELD: return "Lasts 5 minutes per mage level. No change to melee AC.";
+    case SPELL_BLUR: return "Enemy attacks take -2 for 3 minutes plus 1 per mage level.";
+    case SPELL_SLOW: return "Slows enemy actions. Melee against them gains +4. No timed expiry.";
+    default: return NULL;
+    }
+}
+
 static void item_panel(App *a,const Campaign *party,const CampaignMember *pc,int slot) {
     const uint32_t cream=0xffffecd0u,gold=0xffffd689u;
     ItemNotes n;
     bool known=(pc->identified & (1u<<slot))!=0;
     describe_item(&a->game,party,pc,pc->inventory[slot],known,slot>=PACK_SLOTS,&n);
+    int id=pc->inventory[slot];
+    const uint8_t *item=campaign_item(&a->game,(unsigned)id);
+    if (ascending_display(a) && item && (known || !campaign_magical_item(&a->game,id))) {
+        int spell=campaign_scroll_spell(&a->game,id);
+        unsigned kind=item[47];
+        if (spell>=0) {
+            const char *effect=ascending_spell((unsigned)spell);
+            if (effect && campaign_spell_supported(spell)) strcpy(n.text,effect);
+        } else if (kind>=2 && kind<=8) {
+            if (id==81) strcpy(n.text,"Sets base AC to 15 or better without body armour. Robes are compatible.");
+            if (kind<=4 || kind==8)
+                snprintf(n.detail,sizeof n.detail,"Armour class %+d   /   Higher is better",
+                         protection_change((int)(int8_t)item[52]-item[55]));
+            if (item[55] && (kind<=4 || kind==8))
+                snprintf(n.detail,sizeof n.detail,"AC %+d    Armour %+d    Magic +%u",
+                    protection_change((int)(int8_t)item[52]-item[55]),-(int)(int8_t)item[52],item[55]);
+            if (slot<PACK_SLOTS && !party->cursor_item && !a->drag.active && !a->item_selected) {
+                const char *comparison=armour_comparison(a,party,(unsigned)(pc-party->party),(unsigned)slot);
+                strcpy(n.hint,comparison);
+            }
+        } else if (kind>=9 && kind<=11 && id!=49 && id!=91 && item[55])
+            weapon_notes(&a->game,pc,id,item,&n,true);
+    }
     reading(a,538,99,376,27,1,n.title,gold);
     box(a,559,132,334,1,0xffbb8756u);
-    const uint8_t *d=campaign_item(&a->game,(unsigned)pc->inventory[slot]);
-    if (d) {
+    if (item) {
         char line[80];
-        snprintf(line,sizeof line,"%s     /     %u%s lb",n.type,d[48]/2,d[48]%2 ? ".5" : "");
+        snprintf(line,sizeof line,"%s     /     %u%s lb",n.type,item[48]/2,item[48]%2 ? ".5" : "");
         reading(a,540,141,372,20,1,line,cream);
     }
     reading_lines(a,540,172,372,20,3,n.text,cream);
@@ -286,5 +365,30 @@ static void item_panel(App *a,const Campaign *party,const CampaignMember *pc,int
     bool inactive=(known || !campaign_magical_item(&a->game,pc->inventory[slot]))
         && (slot==HAND_RIGHT || slot==HAND_LEFT)
         && !(campaign_hand_mask(&a->game,pc)&(1u<<(slot-HAND_RIGHT)));
+    if (a->game.expanded_warrior && (slot==HAND_RIGHT || slot==HAND_LEFT)) {
+        CampaignHand at=campaign_hand(&a->game,pc,slot-HAND_RIGHT);
+        if (at.focus) {
+            CombatMath math;
+            campaign_melee_preview(party,&a->game,pc,at,&math);
+            if (math.focus && a->game.expanded_warrior==WARRIOR_REVISED)
+                strcpy(n.hint,math.focus==FOCUS_FIGHTER ? "Fighter +1 to hit with one melee weapon" :
+                                                         "Ranger +1 to hit with the left weapon");
+            else if (!math.focus && a->game.expanded_warrior==WARRIOR_REVISED)
+                strcpy(n.hint,"Ranger needs a lighter load");
+            else if (math.focus) strcpy(n.hint,math.focus==FOCUS_FIGHTER ?
+                "Fighter +1 to hit with one plain weapon" : "Ranger +1 to hit with the left dagger");
+        }
+        else if (at.usable && a->game.expanded_warrior==WARRIOR_REVISED) {
+            for (int k=0;k<PARTY_CLASSES;++k) {
+                if (pc->levels[k]<7 || pc->levels[k]>20) continue;
+                if (pc->classes[k]==0) strcpy(n.hint,"Fighter needs one melee weapon");
+                if (pc->classes[k]==2 && slot==HAND_LEFT) {
+                    GpBody body=gp_body(pc->inventory[BODY_ARMOR]);
+                    strcpy(n.hint,body==GP_HEAVY || body==GP_ANCIENT_PLATE ?
+                           "Ranger needs lighter armour" : "Ranger needs two active melee weapons");
+                }
+            }
+        }
+    }
     reading(a,540,268,372,19,0,inactive ? "Inactive hand" : n.hint,gold);
 }
